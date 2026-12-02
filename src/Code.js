@@ -16,7 +16,14 @@ var SCHEMA = {
   Scores: ['Key', 'Run ID', 'Code', 'Indicator', 'Weight', 'Expected level (target)', 'Expected weighted', 'Stata level', 'Rule conflict',
     'How graded (target)', 'Member breakdown', 'Stata as written', 'SWDI App observed (level)', 'SWDI App verdict', '4Ps Forward observed (level)',
     '4Ps Forward verdict', 'Final verdict', 'Scenarios exercised', 'Notes', 'Updated at'],
-  Log: ['Timestamp', 'Tester', 'Run ID', 'Action', 'Details']
+  Log: ['Timestamp', 'Tester', 'Run ID', 'Action', 'Details'],
+  // Field pool: raw values the 4Ps Forward Assessment Review shows, kept to design validation rules (engine/swdi-pool.js).
+  Captures: ['Capture ID', 'Assessment key', 'Household ID', 'Environment', 'Period', 'Interview date', 'Assessment status', 'C/ML', 'Origin',
+    '4Ps Forward link', 'Captured at', 'Stored at', 'Stored by', 'Members', 'Answers', 'Redacted answers', 'Not read',
+    'SWDI total', 'LOWB', 'Partial', 'ES (re-scaled)', 'SA (re-scaled)', 'Indicator levels'],
+  'Capture Members': ['Capture ID', 'Member #', 'Age', 'Age source', 'Member status'],
+  'Capture Values': ['Capture ID', 'Member #', 'Code', 'Value'],
+  'Panel Fields': ['Key', 'Scope', 'Code', 'Label', 'Section', 'In BRVD form', 'First seen', 'Last seen', 'Notes']
 };
 
 function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
@@ -211,6 +218,88 @@ function exportRecordPdf(html, fileName, runId, target, tester) {
   });
   log_(who, runId, 'Uploaded record PDF to Drive', name + '.pdf ' + url);
   return JSON.stringify({ name: name + '.pdf', url: url, id: file.getId(), folderUrl: folder.getUrl() });
+}
+
+// ---------- field pool ----------
+function deleteRowsById_(name, id) {
+  var sh = sheet_(name), last = sh.getLastRow();
+  if (last < 2) return 0;
+  var ids = sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); }), n = 0;
+  for (var i = ids.length - 1; i >= 0; i--) {
+    if (ids[i] !== id) continue;
+    var end = i; while (i - 1 >= 0 && ids[i - 1] === id) i--;
+    sh.deleteRows(i + 2, end - i + 1); n += end - i + 1;
+  }
+  return n;
+}
+// Values are written as plain text, so "0012", "1/2" or "2026-01-05" stay exactly as 4Ps Forward showed them.
+function appendText_(name, rows) {
+  if (!rows.length) return;
+  var sh = sheet_(name), hdr = SCHEMA[name];
+  var values = rows.map(function (o) { return hdr.map(function (k) { var v = o[k]; return v === undefined || v === null ? '' : String(v); }); });
+  var rg = sh.getRange(sh.getLastRow() + 1, 1, values.length, hdr.length);
+  rg.setNumberFormat('@'); rg.setValues(values);
+}
+
+/**
+ * Stores one capture in the field pool. payload: SWDIPool.toRows(capture) → {capture, members[], values[], panel[]}.
+ * A new capture of the same assessment (environment, household, period, interview date) replaces the earlier one under the same Capture ID.
+ */
+function saveCapture(payloadJson, tester) {
+  var p = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+  return withLock_(function () {
+    var who = user_() || String(tester || '').trim() || 'unknown', tz = ss_().getSpreadsheetTimeZone();
+    var now = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm'), c = p.capture || {};
+    var caps = table_('Captures'), old = caps.filter(function (r) { return String(r['Assessment key']) === String(c['Assessment key']); })[0];
+    var id = old ? String(old['Capture ID']) : '';
+    if (!id) {
+      var d = Utilities.formatDate(new Date(), tz, 'yyyyMMdd'), used = {}, n = 1;
+      caps.forEach(function (r) { used[String(r['Capture ID'])] = 1; });
+      do { id = 'CAP-' + d + '-' + ('00' + n).slice(-3); n++; } while (used[id]);
+    }
+    ['Captures', 'Capture Members', 'Capture Values'].forEach(function (t) { deleteRowsById_(t, id); });
+    c['Capture ID'] = id; c['Stored at'] = now; c['Stored by'] = who;
+    var stamp = function (rows) { return (rows || []).map(function (r) { r['Capture ID'] = id; return r; }); };
+    appendText_('Captures', [c]);
+    appendText_('Capture Members', stamp(p.members));
+    appendText_('Capture Values', stamp(p.values));
+    // Panel Fields: one row per field seen. Label, section and dates are refreshed; the Notes column is left to the reviewers.
+    var sh = sheet_('Panel Fields'), hdr = SCHEMA['Panel Fields'], width = hdr.indexOf('Notes'), last = sh.getLastRow();
+    var rows = last >= 2 ? sh.getRange(2, 1, last - 1, width).getValues() : [], at = {}, added = 0;
+    rows.forEach(function (r, i) { at[String(r[0])] = i; });
+    (p.panel || []).forEach(function (f) {
+      var i = at[f.Key];
+      if (i === undefined) {
+        f['First seen'] = now; f['Last seen'] = now; at[f.Key] = rows.length; added++;
+        rows.push(hdr.slice(0, width).map(function (k) { return f[k] === undefined || f[k] === null ? '' : String(f[k]); }));
+      } else {
+        var r = rows[i];
+        if (f.Label) r[hdr.indexOf('Label')] = f.Label;
+        if (f.Section) r[hdr.indexOf('Section')] = f.Section;
+        r[hdr.indexOf('In BRVD form')] = f['In BRVD form'] || r[hdr.indexOf('In BRVD form')];
+        r[hdr.indexOf('Last seen')] = now;
+      }
+    });
+    if (rows.length) { var rg = sh.getRange(2, 1, rows.length, width); rg.setNumberFormat('@'); rg.setValues(rows); }
+    log_(who, id, old ? 'Replaced capture' : 'Stored capture', (c['Household ID'] || '') + ' · ' + (p.values || []).length + ' answers' + (added ? ' · ' + added + ' new field(s)' : ''));
+    return JSON.stringify({ id: id, replaced: !!old, answers: (p.values || []).length, members: (p.members || []).length, newFields: added });
+  });
+}
+
+/** Field pool overview: stored captures (newest first) and one catalog entry per field. */
+function getFieldPool() {
+  var caps = table_('Captures');
+  var list = caps.map(function (r) {
+    return { id: r['Capture ID'], hhid: r['Household ID'], env: r.Environment, period: r.Period, status: r['Assessment status'],
+      capturedAt: r['Captured at'], storedAt: r['Stored at'], storedBy: r['Stored by'], members: r.Members, answers: r.Answers, notRead: r['Not read'] };
+  }).sort(function (a, b) { return String(b.storedAt).localeCompare(String(a.storedAt)); });
+  return JSON.stringify({ captures: list, catalog: SWDIPool.catalog(table_('Capture Values'), table_('Panel Fields'), table_('Capture Members')) });
+}
+
+/** How two fields' values occur together. optsJson: {a, b, groupA, groupB, env}. */
+function getFieldCrosstab(optsJson) {
+  var o = typeof optsJson === 'string' ? JSON.parse(optsJson) : optsJson;
+  return JSON.stringify(SWDIPool.crosstab(table_('Capture Values'), table_('Capture Members'), table_('Captures'), o));
 }
 
 function log_(tester, runId, action, details) {

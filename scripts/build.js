@@ -11,9 +11,10 @@ const records = read('src/planning-records.js');
 const planningVariables = require('../engine/swdi-coverage').variables;
 const inline = t => t.replace('/*ENGINE*/', () => read('engine/swdi-engine.js')).replace('/*PLANNER*/', () => read('engine/swdi-planner.js'))
   .replace('/*COVERAGE*/', () => read('engine/swdi-coverage.js')).replace('/*PLANNING_RECORDS*/', () => records)
-  .replace('/*FIELDS*/', () => read('engine/swdi-fields.js')).replace('/*SCENARIOS*/', () => read('engine/swdi-scenarios.js')).replace('/*FPF*/', () => read('engine/swdi-fpf.js'));
+  .replace('/*FIELDS*/', () => read('engine/swdi-fields.js')).replace('/*SCENARIOS*/', () => read('engine/swdi-scenarios.js')).replace('/*FPF*/', () => read('engine/swdi-fpf.js'))
+  .replace('/*POOL*/', () => read('engine/swdi-pool.js'));
 const page = inline(tpl);
-const server = read('src/Code.js').replace('__SHEET_ID__', sheetId).replace('__DRIVE_FOLDER_ID__', process.env.DRIVE_FOLDER_ID || cfg.driveFolderId || '').replace('/*PLANNING_VARIABLES*/[]', JSON.stringify(planningVariables)) + '\n' + records;
+const server = read('src/Code.js').replace('__SHEET_ID__', sheetId).replace('__DRIVE_FOLDER_ID__', process.env.DRIVE_FOLDER_ID || cfg.driveFolderId || '').replace('/*PLANNING_VARIABLES*/[]', JSON.stringify(planningVariables)) + '\n' + records + '\n' + read('engine/swdi-pool.js');
 const manifest = read('src/appsscript.json');
 const digest = createHash('sha256').update(JSON.stringify([page, server, manifest])).digest('hex').slice(0, 8);
 const release = 'v' + require('../package.json').version + ' · ' + digest;

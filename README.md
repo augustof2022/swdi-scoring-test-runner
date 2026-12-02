@@ -20,6 +20,7 @@ Test tool for **Enhanced SWDI scoring** in the **SWDI App** (mobile) and **4Ps F
 | Apps Script back end | `src/Code.js`, `src/appsscript.json` |
 | Web app UI | `src/index.html` (engine files are inlined at build) |
 | 4Ps Forward helpers (code map D1→D …, score card reader, capture → run) | `engine/swdi-fpf.js` (copied to `extension/lib/` at build) |
+| Field pool (capture → sheet rows, field catalog, two-field comparison) | `engine/swdi-pool.js` (inlined in the web app, appended to the back end at build) |
 | SWDI Test Capture extension (Chrome / Edge, MV3, read-only) | `extension/` |
 | Deploy | `scripts/deploy.js` (clasp) and `.github/workflows/deploy.yml` |
 
@@ -59,6 +60,22 @@ A separate, read-only extension (it does not replace the SWDI CMS Assistant revi
 4. **Send to Test Runner** opens the web app with the capture in the URL `#hash` (it is not sent to any server). The web app offers to fill the 4Ps Forward scores of an existing run with the same Family ID, or to create a **Record-mode run** from the captured roster and answers. **Copy JSON** + *Import from 4Ps Forward → paste* does the same by hand.
 
 Notes: 4Ps Forward shows **re-scaled** ES/SA (raw ÷ 0.3333 and raw ÷ 0.6669). Indicators missing from a *Partial* score are imported as `N/A`; the verdict is `NOT SCORED` when the expected result has a level for them, and the totals that depend on them are not compared. 4Ps Forward codes map as A, B, C, D1→D, D2→E, E1→F, E2→G, E3→H, E4→I, E5→J, E6→K, F1→L, F2→M, F3→N, G1→O … G5→S, H1→T, H2→U, H3→V, I1→W, I2→X, I3→Y.
+
+## Field pool (designing validation rules)
+
+The field pool keeps the values the 4Ps Forward **Assessment Review** panel shows, field by field, from every capture, so validation (autoflag) rules can be designed from real data, e.g. *asset quantity is 0 but ownership is Yes*. It only stores and shows; it does not flag anything yet.
+
+* **Store.** In the extension, capture with *Include roster and answers* ticked, then click **Store in field pool**. The web app opens on **Field pool** and saves the capture. **Send to Test Runner** stores it too. A new capture of the same assessment (test instance, household, period, interview date) replaces the earlier one under the same Capture ID.
+* **Privacy.** Names, birth dates, addresses, contact details, IDs and free-text answers (`specify`, remarks) are stored only as `(filled)` or blank. The pattern is `DEFAULT_REDACT` in `engine/swdi-pool.js`; a `pool_redact` row in the Config tab replaces it (a regular expression on the field code, or `none`). Member names from the tabs are never stored; members are kept by number, age and status.
+* **Sheet tabs.**
+  * `Captures`: one row per capture (household, test instance, period, status, who stored it, score card, sections or members that could not be read).
+  * `Capture Members`: member #, age, age source and status.
+  * `Capture Values`: one row per value, as text exactly as shown (`Member #` 0 = household).
+  * `Panel Fields`: one row per field (scope, code, label, section, whether the BRVD form has it, first and last seen) and a **Notes** column for your own mapping notes; the app never overwrites Notes.
+* **Field pool view.**
+  * **Fields in the Review panel**: for each field, how many captures showed it, blanks, zeros, min–max and the values seen with counts. Filter to the fields *not in the BRVD form*. **Download CSV** exports the list.
+  * **Compare two fields**: a table of how often each pair of values occurs (household × household, member × member, or household × member, counted per member). Values can be grouped (exact, blank / 0 / more than 0, ranges; age in bands). Member age and status are available as `@age` and `@status`. Click a count to list the households. *(not shown)* means the panel did not show the field.
+* Extension 1.1.0 also sends each answer's label and section. Captures made with 1.0.0 store values without labels.
 
 ## Verdicts
 

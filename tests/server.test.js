@@ -16,7 +16,7 @@ function fakeSpreadsheet() {
         const rg = {
           getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((data[r - 1 + i] || [])[c - 1 + j] ?? ''))),
           setValues: vals => { vals.forEach((row, i) => { data[r - 1 + i] = data[r - 1 + i] || []; row.forEach((v, j) => { data[r - 1 + i][c - 1 + j] = v; }); }); return rg; },
-          setFontWeight: () => rg, setBackground: () => rg, setFontColor: () => rg
+          setFontWeight: () => rg, setBackground: () => rg, setFontColor: () => rg, setNumberFormat: () => rg
         };
         return rg;
       },
@@ -40,7 +40,8 @@ function load() {
   vm.createContext(ctx);
   const source = file => fs.readFileSync(path.join(__dirname, '../src', file), 'utf8');
   const variables = require('../engine/swdi-coverage').variables;
-  vm.runInContext(source('Code.js').replace('/*PLANNING_VARIABLES*/[]', JSON.stringify(variables)) + '\n' + source('planning-records.js'), ctx);
+  vm.runInContext(source('Code.js').replace('/*PLANNING_VARIABLES*/[]', JSON.stringify(variables)) + '\n' + source('planning-records.js') +
+    '\n' + fs.readFileSync(path.join(__dirname, '../engine/swdi-pool.js'), 'utf8'), ctx);
   return { ctx, ss };
 }
 const payload = (id, fam, n) => ({
@@ -175,4 +176,32 @@ test('planning grades saved runs with monthly thresholds: annual values are divi
   assert.deepEqual(th['RUN-M'], { food: 2053, poverty: 2647 });
   assert.deepEqual(th['RUN-OLD'], { food: 2053, poverty: 2647 });
   assert.deepEqual(th['RUN-NONE'], { food: '', poverty: '' });
+});
+
+test('saveCapture stores a capture in the field pool, replaces a re-capture of the same assessment and keeps reviewer notes', () => {
+  const { ctx, ss } = load();
+  ctx.getBootstrap();
+  const P = require('../engine/swdi-pool');
+  const cap = (value, extra) => ({ kind: 'swdi-4psf-capture', capturedAt: '2026-12-01T02:00:00Z', env: 'Preprod', hhid: '0123456789012', period: '2026 Q4', interviewDate: '2026-11-20',
+    score: { total: 2, lowb: 2, indicators: {} }, members: [{ memberIndex: 1, age: 40, status: 'active' }],
+    answers: [{ scope: 'household', memberIndex: 0, code: 'radio', value, label: 'Radio', section: 'Assets' },
+      { scope: 'member', memberIndex: 1, code: 'first_name', value: 'Juan', label: 'First name', section: 'Demography' }].concat(extra || []) });
+  const a = JSON.parse(ctx.saveCapture(JSON.stringify(P.toRows(cap('0'))), 'Ana'));
+  assert.equal(a.id, 'CAP-20261110-001'); assert.equal(a.replaced, false); assert.equal(a.answers, 2); assert.equal(a.newFields, 2);
+  const panel = ss._sheets['Panel Fields']._data;
+  panel[1][ctx.SCHEMA['Panel Fields'].indexOf('Notes')] = 'Rule idea: 0 but owned';
+  const b = JSON.parse(ctx.saveCapture(JSON.stringify(P.toRows(cap('3', [{ scope: 'household', memberIndex: 0, code: 'own_radio', value: 'Yes', label: 'Owns a radio?', section: 'Assets' }]))), 'Ana'));
+  assert.equal(b.id, a.id); assert.equal(b.replaced, true); assert.equal(b.newFields, 1);
+  const c = JSON.parse(ctx.saveCapture(JSON.stringify(P.toRows(Object.assign(cap('0'), { hhid: '0999' }))), 'Ben'));
+  assert.equal(c.id, 'CAP-20261110-002');
+  assert.equal(ss._sheets.Captures._data.filter(r => r[0]).length, 3);   // header + 2 captures
+  assert.equal(ss._sheets['Capture Values']._data.filter(r => r[0]).length, 1 + 3 + 2);
+  assert.doesNotMatch(JSON.stringify(ss._sheets['Capture Values']._data), /Juan/);
+  const pool = JSON.parse(ctx.getFieldPool());
+  assert.equal(pool.captures.length, 2);
+  const radio = pool.catalog.find(f => f.key === 'household:radio');
+  assert.deepEqual(radio.top, [['0', 1], ['3', 1]]); assert.equal(radio.notes, 'Rule idea: 0 but owned');
+  const x = JSON.parse(ctx.getFieldCrosstab(JSON.stringify({ a: 'household:radio', b: 'household:own_radio' })));
+  assert.equal(x.counts['3\u0001Yes'], 1); assert.equal(x.counts['0\u0001(not shown)'], 1);
+  assert.ok(ss._sheets.Log._data.some(r => r[3] === 'Replaced capture'));
 });
