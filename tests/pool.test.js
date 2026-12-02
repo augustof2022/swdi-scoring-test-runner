@@ -72,20 +72,3 @@ test('catalog lists each field with how often it was shown, blanks, zeros, range
   assert.equal(c['@age'].scope, 'member'); assert.equal(c['@age'].answers, 6);   // 2 members in each of 3 captures
   assert.equal(P.catalog(db.values, db.panel, db.members)[0].key.charAt(0), '@', 'roster pseudo-fields come first');
 });
-
-test('crosstab counts value pairs per household, per member, and household × member', () => {
-  const db = stored([cap(), second(), third()]);
-  const x = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'household:own_radio', groupA: 'zero' });
-  assert.equal(x.unit, 'household'); assert.equal(x.pairs, 3);
-  assert.equal(x.counts['0\u0001Yes'], 1); assert.equal(x.counts['> 0\u0001Yes'], 1); assert.equal(x.counts['0\u0001(not shown)'], 1);
-  assert.equal(x.examples['0\u0001Yes'][0].hhid, '0123456789012');
-  const only = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'household:own_radio', env: 'Preprod load test' });
-  assert.equal(only.pairs, 1); assert.equal(only.counts['0\u0001(not shown)'], 1);
-  const m = P.crosstab(db.values, db.members, db.captures, { a: '@age', b: 'member:sickind', groupA: 'range' });
-  assert.equal(m.unit, 'member');
-  assert.equal(m.counts['30–59\u00012'], 1); assert.equal(m.counts['10–14\u00011'], 1);
-  assert.equal(m.examples['10–14\u00011'][0].member, 2); assert.equal(m.examples['10–14\u00011'][0].age, '12');
-  const hm = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'member:sickind' });
-  assert.equal(hm.unit, 'member');
-  assert.equal(hm.counts['0\u00012'], 1); assert.equal(hm.counts['0\u00011'], 1); assert.equal(hm.counts['2\u00011'], 1);
-});

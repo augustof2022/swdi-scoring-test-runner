@@ -73,8 +73,8 @@ The field pool keeps the values the 4Ps Forward **Assessment Review** panel show
   * `Capture Values`: one row per value, as text exactly as shown (`Member #` 0 = household).
   * `Panel Fields`: one row per field (scope, code, label, section, whether the BRVD form has it, first and last seen) and a **Notes** column for your own mapping notes; the app never overwrites Notes.
 * **Field pool view.**
-  * **Fields in the Review panel**: for each field, the indicator(s) that read it (4Ps Forward code, e.g. *G5 Ownership of Assets*, from the scoring engine's variable map), how many captures showed it, blanks, zeros, min–max and the values seen with counts. Filter by indicator (or *Not read by any indicator*) and to the fields *not in the BRVD form*. **Download CSV** exports the list, indicator included.
-  * **Compare two fields** (optional, collapsed below the list): a table of how often each pair of values occurs (household × household, member × member, or household × member, counted per member). Values can be grouped (exact, blank / 0 / more than 0, ranges; age in bands). Member age and status are available as `@age` and `@status`. Click a count to list the households. *(not shown)* means the panel did not show the field.
+  * **Fields in the Review panel**: for each field, the indicator(s) that read it (4Ps Forward code, e.g. *G5 Ownership of Assets*, from the scoring engine's variable map), how many captures showed it, blanks, zeros, min–max and the values seen with counts (and code meanings). Filter by indicator (or *Not read by any indicator*) and to the fields *not in the BRVD form*. **Download CSV** exports the list, indicator included.
+  * **Values shown** carry their meaning from the BRVD choice lists where the field has one, e.g. `1 = Yes ×12`, `5 = …`, so you can tell which codes a field actually records. Member age and status are listed as `@age` and `@status`.
 * Extension 1.1.0 also sends each answer's label and section. Captures made with 1.0.0 store values without labels.
 
 ## Verdicts

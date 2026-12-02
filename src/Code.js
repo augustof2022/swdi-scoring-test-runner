@@ -296,11 +296,6 @@ function getFieldPool() {
   return JSON.stringify({ captures: list, catalog: SWDIPool.catalog(table_('Capture Values'), table_('Panel Fields'), table_('Capture Members')) });
 }
 
-/** How two fields' values occur together. optsJson: {a, b, groupA, groupB, env}. */
-function getFieldCrosstab(optsJson) {
-  var o = typeof optsJson === 'string' ? JSON.parse(optsJson) : optsJson;
-  return JSON.stringify(SWDIPool.crosstab(table_('Capture Values'), table_('Capture Members'), table_('Captures'), o));
-}
 
 function log_(tester, runId, action, details) {
   try { sheet_('Log').appendRow([new Date(), tester || '', runId || '', action, details || '']); } catch (e) {}

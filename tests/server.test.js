@@ -201,7 +201,5 @@ test('saveCapture stores a capture in the field pool, replaces a re-capture of t
   assert.equal(pool.captures.length, 2);
   const radio = pool.catalog.find(f => f.key === 'household:radio');
   assert.deepEqual(radio.top, [['0', 1], ['3', 1]]); assert.equal(radio.notes, 'Rule idea: 0 but owned');
-  const x = JSON.parse(ctx.getFieldCrosstab(JSON.stringify({ a: 'household:radio', b: 'household:own_radio' })));
-  assert.equal(x.counts['3\u0001Yes'], 1); assert.equal(x.counts['0\u0001(not shown)'], 1);
   assert.ok(ss._sheets.Log._data.some(r => r[3] === 'Replaced capture'));
 });

@@ -102,7 +102,7 @@ table.rep{margin:6px 0}table.rep td,table.rep th{border:1px solid #e3e8ee}
 <body>
 <div class="top">
   <h1>SWDI Scoring Test Runner</h1>
-  <span class="chip" id="appRelease" aria-label="App version">v2.4.1 · d078de4d</span>
+  <span class="chip" id="appRelease" aria-label="App version">v2.4.1 · abda0a8e</span>
   <span class="chip" id="modeChip">loading…</span>
   <span class="sp"></span>
   <span class="chip" id="thChip" hidden></span>
@@ -1918,15 +1918,14 @@ function planningRecords_(runs, scores, roster, entries, variables) {
 <script>/* SWDI Field pool — keeps the raw values the 4Ps Forward Assessment Review shows, so validation rules can be designed from real data.
    Shared by the web app (builds the rows it sends; preview mode), the Apps Script back end (catalog + comparison) and the tests.
    - toRows:   capture package → rows for the Captures, Capture Members, Capture Values and Panel Fields tabs (identity fields redacted).
-   - catalog:  stored rows → one entry per panel field: label, section, how often shown, blank / zero counts, min–max, most common values.
-   - crosstab: stored rows → how the values of two fields occur together (household × household, member × member, household × member). */
+   - catalog:  stored rows → one entry per panel field: label, section, how often shown, blank / zero counts, min–max, most common values. */
 (function (root) {
   'use strict';
 
   // Identity and free-text answers are stored only as "(filled)" or blank: enough to write a rule about them, without keeping who it was.
   var DEFAULT_REDACT = '(^|_)(first|middle|last|maiden|given|sur|full|ext|suffix)?_?name(_|$)|birth|bday|dob|address|street|purok|sitio|contact|phone|mobile|cellphone|telephone|email|philsys|psn|signature|photo|image|latitude|longitude|gps|remarks|comment|specify|notes?$';
   var LABEL_REDACT = /\b(name|birth ?date|date of birth|address|contact|phone|mobile|e-?mail|philsys|specify|remarks)\b/i;
-  var FILLED = '(filled)', NOT_SHOWN = '(not shown)', BLANK = '(blank)';
+  var FILLED = '(filled)', BLANK = '(blank)';
   var PSEUDO = {
     '@age': { key: '@age', scope: 'member', code: '@age', label: 'Member age (age at interview, else the tab badge)', section: 'Roster (member tabs)' },
     '@status': { key: '@status', scope: 'member', code: '@status', label: 'Member status (tab badge / Demography)', section: 'Roster (member tabs)' }
@@ -2020,73 +2019,8 @@ function planningRecords_(runs, scores, roster, entries, variables) {
     });
   }
 
-  var AGE_BANDS = [[0, 4, '0–4'], [5, 9, '5–9'], [10, 14, '10–14'], [15, 17, '15–17'], [18, 29, '18–29'], [30, 59, '30–59'], [60, 200, '60+']];
-  function grouper(mode, key) {
-    if (mode === 'zero') return function (v) {
-      if (v === NOT_SHOWN || v === BLANK || v === FILLED) return v;
-      if (!isNum(v)) return v;
-      var n = toNum(v); return n === 0 ? '0' : n > 0 ? '> 0' : '< 0';
-    };
-    if (mode === 'range') return function (v) {
-      if (!isNum(v)) return v;
-      var n = toNum(v);
-      if (key === '@age' || /(^|:)age$/.test(key)) { for (var i = 0; i < AGE_BANDS.length; i++) if (n >= AGE_BANDS[i][0] && n <= AGE_BANDS[i][1]) return AGE_BANDS[i][2]; return v; }
-      if (n < 0) return '< 0'; if (n === 0) return '0'; if (n < 10) return '1–9'; if (n < 100) return '10–99'; if (n < 1000) return '100–999';
-      if (n < 10000) return '1,000–9,999'; if (n < 100000) return '10,000–99,999'; return '100,000+';
-    };
-    return function (v) { return v; };
-  }
-
-  /** How two fields' values occur together. opts: {a, b: catalog keys; groupA, groupB: 'exact' | 'zero' | 'range'; env: only this environment}. */
-  function crosstab(values, members, captures, opts) {
-    var A = opts.a, B = opts.b, env = opts.env || '', capInfo = {};
-    (captures || []).forEach(function (c) { capInfo[c['Capture ID']] = c; });
-    var keep = function (id) { return !env || (capInfo[id] && capInfo[id].Environment === env); };
-    var caps = {};
-    function cap(id) { return caps[id] || (caps[id] = { hh: {}, m: {} }); }
-    function mem(id, no) { var c = cap(id); return c.m[no] || (c.m[no] = {}); }
-    (values || []).forEach(function (r) {
-      var id = r['Capture ID']; if (!keep(id)) return;
-      var no = Number(r['Member #']) || 0, v = str(r.Value) === '' ? BLANK : str(r.Value);
-      if (no > 0) mem(id, no)['member:' + str(r.Code)] = v; else cap(id).hh['household:' + str(r.Code)] = v;
-    });
-    (members || []).forEach(function (m) {
-      var id = m['Capture ID']; if (!keep(id)) return;
-      var rec = mem(id, Number(m['Member #']) || 0);
-      rec['@age'] = str(m.Age) === '' ? BLANK : str(m.Age);
-      rec['@status'] = str(m['Member status']) === '' ? BLANK : str(m['Member status']);
-    });
-    var scopeA = A.charAt(0) === '@' || A.indexOf('member:') === 0 ? 'member' : 'household';
-    var scopeB = B.charAt(0) === '@' || B.indexOf('member:') === 0 ? 'member' : 'household';
-    var gA = grouper(opts.groupA, A), gB = grouper(opts.groupB, B), counts = {}, examples = {}, rows = {}, cols = {}, pairs = 0;
-    function put(id, no, va, vb) {
-      if (va === undefined && vb === undefined) return;
-      var ra = gA(va === undefined ? NOT_SHOWN : va), cb = gB(vb === undefined ? NOT_SHOWN : vb), k = ra + '\u0001' + cb;
-      rows[ra] = 1; cols[cb] = 1; pairs++;
-      counts[k] = (counts[k] || 0) + 1;
-      var ex = examples[k] || (examples[k] = []);
-      if (ex.length < 8) {
-        var c = capInfo[id] || {}, m = no ? caps[id].m[no] : null;
-        ex.push({ capture: id, hhid: c['Household ID'] || '', env: c.Environment || '', period: c.Period || '', member: no || 0,
-          age: m && m['@age'] !== undefined && m['@age'] !== BLANK ? m['@age'] : '', a: va === undefined ? NOT_SHOWN : va, b: vb === undefined ? NOT_SHOWN : vb });
-      }
-    }
-    Object.keys(caps).forEach(function (id) {
-      var c = caps[id], nos = Object.keys(c.m).map(Number).filter(function (n) { return n > 0; }).sort(function (x, y) { return x - y; });
-      if (scopeA === 'household' && scopeB === 'household') { put(id, 0, c.hh[A], c.hh[B]); return; }
-      nos.forEach(function (no) {
-        var m = c.m[no];
-        put(id, no, scopeA === 'household' ? c.hh[A] : m[A], scopeB === 'household' ? c.hh[B] : m[B]);
-      });
-    });
-    var rowList = sortValues(Object.keys(rows)), colList = sortValues(Object.keys(cols));
-    var unit = scopeA === 'household' && scopeB === 'household' ? 'household' : 'member';
-    return { a: A, b: B, unit: unit, pairs: pairs, rows: rowList, cols: colList, counts: counts, examples: examples,
-      captures: Object.keys(caps).length };
-  }
-
-  var api = { DEFAULT_REDACT: DEFAULT_REDACT, FILLED: FILLED, NOT_SHOWN: NOT_SHOWN, BLANK: BLANK, PSEUDO: PSEUDO,
-    assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog, crosstab: crosstab };
+  var api = { DEFAULT_REDACT: DEFAULT_REDACT, FILLED: FILLED, BLANK: BLANK, PSEUDO: PSEUDO,
+    assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SWDIPool = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);
 </script>
@@ -2186,7 +2120,7 @@ function call(fn, args, ok, fail) {
   } else demoCall(fn, args, ok, fail);
 }
 function demoCall(fn, args, ok, fail) {
-  if (fn === 'saveCapture' || fn === 'getFieldPool' || fn === 'getFieldCrosstab') { demoPool(fn, args, ok); return; }
+  if (fn === 'saveCapture' || fn === 'getFieldPool') { demoPool(fn, args, ok); return; }
   var db = load('db') || { runs: [], roster: [], entries: [], scores: [] };
   if (fn === 'getPlanningHistory') { ok(JSON.stringify(planningRecords_(db.runs, db.scores, db.roster, db.entries, SWDICoverage.variables))); return; }
   if (fn === 'getRun') { var id = args[0], f = function (r) { return r['Run ID'] === id; }; ok(JSON.stringify({ roster: db.roster.filter(f), entries: db.entries.filter(f), scores: db.scores.filter(f) })); return; }
@@ -3484,9 +3418,7 @@ function demoPool(fn, args, ok) {
     ok(JSON.stringify({ captures: P.captures.map(function (r) { return { id: r['Capture ID'], hhid: r['Household ID'], env: r.Environment, period: r.Period, status: r['Assessment status'], capturedAt: r['Captured at'], storedAt: r['Stored at'], storedBy: r['Stored by'], members: r.Members, answers: r.Answers, notRead: r['Not read'] }; }).reverse(),
       catalog: SWDIPool.catalog(P.values, P.panel, P.members) })); return;
   }
-  if (fn === 'getFieldCrosstab') { ok(JSON.stringify(SWDIPool.crosstab(P.values, P.members, P.captures, JSON.parse(args[0])))); return; }
 }
-var POOL_GROUPS = [['exact', 'Exact values'], ['zero', 'Blank / 0 / more than 0'], ['range', 'Ranges']];
 // Which SWDI indicators read a field (BRVD variable → indicator, as in the scoring engine). Shown as the 4Ps Forward code, e.g. G5 for Ownership of Assets.
 var POOL_IND = null;
 function poolIndicators(f) {
@@ -3499,10 +3431,18 @@ function poolIndicators(f) {
   return (POOL_IND[f.key] || []).slice().sort();
 }
 function poolIndName(L) { var d = IND.filter(function (x) { return x.code === L; })[0]; return (SWDIFPF.LETTER_TO_FPF[L] || L) + ' ' + (d ? d.name : ''); }
-function poolLabel(f) { return f.key.charAt(0) === '@' ? f.label : f.code + (f.label ? ' — ' + f.label : ''); }
-function poolDefaultGroup(f) { return !f ? 'exact' : f.distinct <= 12 || f.numeric < f.answers - f.blank ? 'exact' : f.key === '@age' || /(^|:)age$/.test(f.key) ? 'range' : 'zero'; }
+// What a stored code means, from the BRVD choice lists (e.g. 1 = Yes). '' when the field has no list or the value is not a code in it.
+function poolMeaning(f, value) {
+  if (f.key.charAt(0) === '@') return '';
+  var def = FIELDS.filter(function (x) { return x.v === f.code && (x.s === 'm') === (f.scope === 'member'); })[0];
+  var list = def && (def.list ? LISTS[def.list] : def.t === 'yn' ? LISTS.yn : null);
+  if (!list) return '';
+  var parts = String(value).split(/\s*[;,]\s*/).filter(Boolean);
+  var names = parts.map(function (c) { return list[c] || ''; });
+  return names.every(Boolean) ? names.join('; ') : '';
+}
 function renderPool() {
-  var html = '<h2>Field pool</h2><p class="muted">Every capture stored from the <b>SWDI Test Capture</b> extension keeps the values the 4Ps Forward <b>Assessment Review</b> showed, field by field. Use it to see which values each field really takes and which combinations occur, then decide which validation (autoflag) rules to write. ' +
+  var html = '<h2>Field pool</h2><p class="muted">Every capture stored from the <b>SWDI Test Capture</b> extension keeps the values the 4Ps Forward <b>Assessment Review</b> showed, field by field. Use it to see which values each field really takes, and what each code means, then decide which validation (autoflag) rules to write. ' +
     'Names, birth dates, addresses, contact details and free-text answers are kept only as <i>(filled)</i> or blank.</p>' + (S.cap && S.cap._pool ? poolStatus(S.cap, true) : '');
   if (!S.pool || (S.cap && S.cap._pool && S.cap._pool.state === 'saving')) {
     $('#main').innerHTML = html + '<div class="card muted">Loading the field pool…</div>';
@@ -3510,7 +3450,7 @@ function renderPool() {
     if (!S.poolLoading) { S.poolLoading = true; var tok = S.poolTok = (S.poolTok || 0) + 1; call('getFieldPool', [], function (j) { if (tok !== S.poolTok) return; S.poolLoading = false; S.pool = JSON.parse(j); if (S.view === 'pool') renderPool(); }, function (e) { if (tok !== S.poolTok) return; S.poolLoading = false; if (S.view === 'pool') $('#main').innerHTML = html + '<div class="card">Could not load the field pool: ' + esc(e.message || e) + '</div>'; }); }
     return;
   }
-  var P = S.pool, F = S.poolF || (S.poolF = { q: '', scope: '', ind: '', notForm: false, a: '', b: '', ga: '', gb: '', env: '' });
+  var P = S.pool, F = S.poolF || (S.poolF = { q: '', scope: '', ind: '', notForm: false });
   var envs = {}, hh = {}; P.captures.forEach(function (c) { envs[c.env || 'Unspecified'] = (envs[c.env || 'Unspecified'] || 0) + 1; hh[String(c.hhid)] = 1; });
   var fieldsReal = P.catalog.filter(function (f) { return f.key.charAt(0) !== '@'; });
   html += '<div class="kpis" style="margin-bottom:14px"><div class="kpi"><b>' + P.captures.length + '</b><span class="lab">captures stored</span></div><div class="kpi"><b>' + Object.keys(hh).length + '</b><span class="lab">households</span></div>' +
@@ -3519,15 +3459,6 @@ function renderPool() {
     $('#main').innerHTML = html + '<div class="card"><h3>No captures yet</h3><ol class="small"><li>Open a household in 4Ps Forward → SWDI Assessment → <b>Assessment Review</b>.</li><li>Click the <b>SWDI Test Capture</b> icon, keep <b>Include roster and answers</b> ticked, and click <b>Capture this assessment</b>.</li><li>Click <b>Store in field pool</b>. (<b>Send to Test Runner</b> stores it too.)</li></ol></div>';
     return;
   }
-  // Compare two fields
-  var byKey = {}; P.catalog.forEach(function (f) { byKey[f.key] = f; });
-  var opt = function (sel) { return '<option value="">— choose a field —</option>' + P.catalog.map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === sel ? ' selected' : '') + '>' + (f.scope === 'member' ? '[member] ' : '[household] ') + esc(poolLabel(f)).slice(0, 110) + '</option>'; }).join(''); };
-  var gopt = function (sel) { return POOL_GROUPS.map(function (g) { return '<option value="' + g[0] + '"' + (g[0] === sel ? ' selected' : '') + '>' + g[1] + '</option>'; }).join(''); };
-  var cmp = '<details class="card" id="poolCmp"' + (F.a || F.b || S.poolX ? ' open' : '') + '><summary style="cursor:pointer"><b>Compare two fields</b> <span class="small muted">(optional) how the values of two fields occur together in the same household or member</span></summary><p class="small muted" style="margin-top:8px">Shows how often each pair of values occurs. Example: pick an asset quantity as field A and the matching ownership answer as field B; the cell <i>0 × Yes</i> counts the households a rule should flag. A household field compared with a member field is counted once per member. <i>(not shown)</i> means the Review panel did not show the field.</p>' +
-    '<div class="row" style="align-items:flex-end"><label class="field" style="flex:1;min-width:260px">Field A (rows)<select id="pA">' + opt(F.a) + '</select></label><label class="field">Group A<select id="pGA">' + gopt(F.ga || poolDefaultGroup(byKey[F.a])) + '</select></label></div>' +
-    '<div class="row" style="align-items:flex-end;margin-top:8px"><label class="field" style="flex:1;min-width:260px">Field B (columns)<select id="pB">' + opt(F.b) + '</select></label><label class="field">Group B<select id="pGB">' + gopt(F.gb || poolDefaultGroup(byKey[F.b])) + '</select></label></div>' +
-    '<div class="row" style="margin-top:8px"><label class="field">Test instance<select id="pEnv"><option value="">All</option>' + Object.keys(envs).sort().map(function (e) { return '<option' + (e === F.env ? ' selected' : '') + '>' + esc(e) + '</option>'; }).join('') + '</select></label>' +
-    '<button class="btn pri" id="pGo" style="align-self:flex-end">Compare</button><button class="btn sm" id="pSwap" style="align-self:flex-end">Swap A and B</button></div><div id="pOut" style="margin-top:12px">' + (S.poolX ? poolXHtml(S.poolX, byKey) : '') + '</div></details>';
   // Field catalog
   var q = F.q.toLowerCase(), list = P.catalog.filter(function (f) {
     if (F.scope && f.scope !== F.scope) return false;
@@ -3540,14 +3471,13 @@ function renderPool() {
     '<select id="pScope" style="border:1px solid var(--line);border-radius:7px;padding:6px"><option value="">Household and member</option><option value="household"' + (F.scope === 'household' ? ' selected' : '') + '>Household only</option><option value="member"' + (F.scope === 'member' ? ' selected' : '') + '>Member only</option></select>' +
     '<select id="pInd" style="border:1px solid var(--line);border-radius:7px;padding:6px"><option value="">All indicators</option>' + IND.map(function (d) { return '<option value="' + d.code + '"' + (F.ind === d.code ? ' selected' : '') + '>' + esc(poolIndName(d.code)) + '</option>'; }).join('') + '<option value="-"' + (F.ind === '-' ? ' selected' : '') + '>Not read by any indicator</option></select>' +
     '<label class="small"><input type="checkbox" id="pNotForm"' + (F.notForm ? ' checked' : '') + '> Not in the BRVD form only</label><span class="small muted">' + list.length + ' field(s)</span></div>' +
-    '<div style="overflow-x:auto"><table><tr><th>Field</th><th>Indicator</th><th>Section</th><th class="num">Captures</th><th class="num">Blank</th><th class="num">Zero</th><th>Min – max</th><th>Values shown (count)</th><th></th></tr>' +
+    '<div style="overflow-x:auto"><table><tr><th>Field</th><th>Indicator</th><th>Section</th><th class="num">Captures</th><th class="num">Blank</th><th class="num">Zero</th><th>Min – max</th><th>Values shown (count)</th></tr>' +
     list.map(function (f) {
       return '<tr><td><b>' + esc(f.code) + '</b> <span class="pill">' + (f.scope === 'member' ? 'member' : 'household') + '</span>' + (f.form === 'No' ? ' <span class="pill v-STATA" title="Not one of the BRVD form fields the scoring engine reads">not in form</span>' : '') +
         '<div class="small muted">' + esc(f.label) + '</div>' + (f.notes ? '<div class="small"><b>Notes:</b> ' + esc(f.notes) + '</div>' : '') + '</td><td class="small">' + (poolIndicators(f).map(function (L) { return '<div title="Indicator ' + L + '" style="white-space:nowrap">' + esc(poolIndName(L)) + '</div>'; }).join('') || '<span class="muted">—</span>') + '</td><td class="small">' + esc(f.section) + '</td><td class="num">' + f.captures + '</td><td class="num">' + f.blank + '</td><td class="num">' + f.zero + '</td>' +
-        '<td class="small">' + (f.min === null ? '—' : esc(fmt(f.min)) + ' – ' + esc(fmt(f.max))) + '</td><td class="small">' + f.top.slice(0, 8).map(function (t) { return '<span class="pill" style="margin:1px">' + esc(String(t[0]).slice(0, 40)) + ' ×' + t[1] + '</span>'; }).join(' ') +
-        (f.distinct > 8 ? ' <span class="muted">+' + (f.distinct - 8) + ' more</span>' : '') + '</td><td style="white-space:nowrap"><button class="btn sm" data-pa="' + esc(f.key) + '">A</button> <button class="btn sm" data-pb="' + esc(f.key) + '">B</button></td></tr>';
+        '<td class="small">' + (f.min === null ? '—' : esc(fmt(f.min)) + ' – ' + esc(fmt(f.max))) + '</td><td class="small">' + f.top.slice(0, 10).map(function (t) { var m = poolMeaning(f, t[0]); return '<span class="pill" style="margin:1px"' + (m ? ' title="' + esc(t[0] + ' = ' + m) + '"' : '') + '>' + esc(String(t[0]).slice(0, 40)) + (m ? ' = ' + esc(m.slice(0, 40)) : '') + ' ×' + t[1] + '</span>'; }).join(' ') +
+        (f.distinct > 10 ? ' <span class="muted">+' + (f.distinct - 10) + ' more</span>' : '') + '</td></tr>';
     }).join('') + '</table></div><p class="small muted">Panel field labels and sections are also in the sheet\'s <b>Panel Fields</b> tab; its <b>Notes</b> column is yours for mapping notes and rule ideas. Every value is in <b>Capture Values</b> (Member # 0 = household).</p></div>';
-  html += cmp;
   // Stored captures
   html += '<div class="card"><h3>Stored captures</h3><div style="overflow-x:auto"><table><tr><th>Capture</th><th>Household ID</th><th>Test instance</th><th>Period · status</th><th class="num">Members</th><th class="num">Answers</th><th>Captured</th><th>Stored by</th></tr>' +
     P.captures.slice(0, 40).map(function (c) { return '<tr><td>' + esc(c.id) + '</td><td>' + esc(c.hhid) + '</td><td>' + esc(c.env) + '</td><td class="small">' + esc([c.period, c.status].filter(Boolean).join(' · ')) + (c.notRead ? '<div class="pill v-STATA">not read: ' + esc(c.notRead) + '</div>' : '') + '</td><td class="num">' + esc(c.members) + '</td><td class="num">' + esc(c.answers) + '</td><td class="small">' + esc(c.capturedAt ? localStamp(new Date(c.capturedAt)) : '') + '</td><td class="small">' + esc(c.storedBy) + '</td></tr>'; }).join('') +
@@ -3558,51 +3488,15 @@ function renderPool() {
   $('#pScope').onchange = function () { F.scope = this.value; redraw(); };
   $('#pNotForm').onchange = function () { F.notForm = this.checked; redraw(); };
   $('#pInd').onchange = function () { F.ind = this.value; redraw(); };
-  $('#pReload').onclick = function () { S.pool = null; S.poolX = null; renderPool(); };
-  $('#pA').onchange = function () { F.a = this.value; F.ga = ''; redraw(); };
-  $('#pB').onchange = function () { F.b = this.value; F.gb = ''; redraw(); };
-  $('#pGA').onchange = function () { F.ga = this.value; };
-  $('#pGB').onchange = function () { F.gb = this.value; };
-  $('#pEnv').onchange = function () { F.env = this.value; };
-  $('#pSwap').onclick = function () { var t = F.a; F.a = F.b; F.b = t; t = F.ga; F.ga = F.gb; F.gb = t; redraw(); };
-  $$('[data-pa]').forEach(function (b) { b.onclick = function () { F.a = b.dataset.pa; F.ga = ''; renderPool(); $('#poolCmp').scrollIntoView(); }; });
-  $$('[data-pb]').forEach(function (b) { b.onclick = function () { F.b = b.dataset.pb; F.gb = ''; renderPool(); $('#poolCmp').scrollIntoView(); }; });
-  $('#pGo').onclick = function () {
-    if (!F.a || !F.b) { $('#pOut').innerHTML = '<span class="small">Choose field A and field B.</span>'; return; }
-    var o = { a: F.a, b: F.b, groupA: $('#pGA').value, groupB: $('#pGB').value, env: F.env };
-    $('#pOut').innerHTML = '<span class="small muted">Counting…</span>';
-    call('getFieldCrosstab', [JSON.stringify(o)], function (j) { S.poolX = JSON.parse(j); S.poolX.sel = null; if (S.view === 'pool') $('#pOut').innerHTML = poolXHtml(S.poolX, byKey); bindPoolX(byKey); });
-  };
-  bindPoolX(byKey);
+  $('#pReload').onclick = function () { S.pool = null; renderPool(); };
   $('#pCsv').onclick = function () {
     var cell = function (v) { v = String(v === null || v === undefined ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var lines = [['Key', 'Scope', 'Code', 'Label', 'Indicator', 'Section', 'In BRVD form', 'Captures', 'Answers', 'Blank', 'Zero', 'Min', 'Max', 'Distinct values', 'Values (count)', 'Notes'].join(',')].concat(P.catalog.map(function (f) {
-      return [f.key, f.scope, f.code, f.label, poolIndicators(f).map(poolIndName).join('; '), f.section, f.form, f.captures, f.answers, f.blank, f.zero, f.min, f.max, f.distinct, f.top.map(function (t) { return t[0] + ' (' + t[1] + ')'; }).join('; '), f.notes].map(cell).join(',');
+      return [f.key, f.scope, f.code, f.label, poolIndicators(f).map(poolIndName).join('; '), f.section, f.form, f.captures, f.answers, f.blank, f.zero, f.min, f.max, f.distinct, f.top.map(function (t) { var m = poolMeaning(f, t[0]); return t[0] + (m ? ' = ' + m : '') + ' (' + t[1] + ')'; }).join('; '), f.notes].map(cell).join(',');
     }));
     var url = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' })), a = document.createElement('a');
     a.href = url; a.download = 'SWDI field pool ' + today() + '.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
   };
-}
-function poolXHtml(X, byKey) {
-  var fa = byKey[X.a] || { label: X.a, code: X.a, key: X.a }, fb = byKey[X.b] || { label: X.b, code: X.b, key: X.b };
-  if (!X.pairs) return '<p class="small">No stored capture shows either field' + (S.poolF.env ? ' in ' + esc(S.poolF.env) : '') + '.</p>';
-  var cols = X.cols.slice(0, 30), rows = X.rows.slice(0, 40);
-  var h = '<p class="small"><b>' + X.pairs + '</b> ' + (X.unit === 'household' ? 'household(s)' : 'member(s)') + ' from ' + X.captures + ' capture(s). Rows: <b>' + esc(poolLabel(fa)) + '</b>. Columns: <b>' + esc(poolLabel(fb)) + '</b>. Click a count to see the households.</p>' +
-    '<div style="overflow-x:auto"><table class="rep"><tr><th>A \\ B</th>' + cols.map(function (c) { return '<th class="num">' + esc(c) + '</th>'; }).join('') + '<th class="num">Total</th></tr>' +
-    rows.map(function (r) {
-      var tot = 0;
-      return '<tr><th>' + esc(r) + '</th>' + cols.map(function (c) { var n = X.counts[r + '\u0001' + c] || 0; tot += n; var on = X.sel === r + '\u0001' + c;
-        return '<td class="num"' + (on ? ' style="background:#e8eef6"' : '') + '>' + (n ? '<a href="#" data-px="' + esc(r + '\u0001' + c) + '">' + n + '</a>' : '<span class="muted">·</span>') + '</td>'; }).join('') + '<td class="num"><b>' + tot + '</b></td></tr>';
-    }).join('') + '</table></div>' + (X.cols.length > 30 || X.rows.length > 40 ? '<p class="small muted">Only the first 40 rows and 30 columns are shown; group the values to see all of them.</p>' : '');
-  if (X.sel && X.examples[X.sel]) {
-    var parts = X.sel.split('\u0001');
-    h += '<div style="margin-top:10px"><h4>A = ' + esc(parts[0]) + ', B = ' + esc(parts[1]) + ' (' + X.counts[X.sel] + ')' + (X.counts[X.sel] > X.examples[X.sel].length ? ' — first ' + X.examples[X.sel].length : '') + '</h4><table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (X.unit === 'member' ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + '<th>A value</th><th>B value</th><th>Capture</th></tr>' +
-      X.examples[X.sel].map(function (e) { return '<tr><td>' + esc(e.hhid) + '</td><td>' + esc(e.env) + '</td><td class="small">' + esc(e.period) + '</td>' + (X.unit === 'member' ? '<td class="num">' + esc(e.member) + '</td><td class="num">' + esc(e.age) + '</td>' : '') + '<td>' + esc(e.a) + '</td><td>' + esc(e.b) + '</td><td class="small">' + esc(e.capture) + '</td></tr>'; }).join('') + '</table></div>';
-  }
-  return h;
-}
-function bindPoolX(byKey) {
-  $$('[data-px]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); S.poolX.sel = a.dataset.px; $('#pOut').innerHTML = poolXHtml(S.poolX, byKey); bindPoolX(byKey); }; });
 }
 
 // ---------- reports ----------
