@@ -434,7 +434,8 @@ async function run(options = {}) {
       return { memberIndex: t.memberIndex, name: t.name, age: m.ageAtInterview ?? t.tabAge, ageSource: m.ageAtInterview !== null && m.ageAtInterview !== undefined ? 'age at interview' : 'tab badge',
         status: m.status || 'active', excluded: !!m.excluded };
     });
-    cap.answers = scan.fields.filter(f => !f.inferred).map(f => ({ scope: f.scope, memberIndex: f.memberIndex || 0, code: f.code, value: f.value }));
+    // label and section let the Test Runner's field pool show each field as the Review panel names it.
+    cap.answers = scan.fields.filter(f => !f.inferred).map(f => ({ scope: f.scope, memberIndex: f.memberIndex || 0, code: f.code, value: f.value, label: f.label, section: f.section }));
     cap.scan = { fieldCount: scan.fieldCount, sections: scan.totalSections, unopenedSections: scan.unopenedSections, incompleteMembers: scan.incompleteMembers };
   }
   return { ok: true, capture: cap };

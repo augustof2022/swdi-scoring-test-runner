@@ -28,16 +28,20 @@ function render(cap) {
     <details><summary>${(cap.members || []).length} members · ${(cap.answers || []).length} answers</summary><div class="small">${members || 'No member tabs found.'}</div></details>
     ${scan && (scan.unopenedSections.length || scan.incompleteMembers.length) ? `<div class="note warn" style="margin:8px 0 0">Some parts could not be read (${scan.unopenedSections.length} closed sections, members ${scan.incompleteMembers.join(', ') || '—'}). Capture again after the page finishes loading.</div>` : ''}
     <div class="small" style="margin-top:6px">Captured ${new Date(cap.capturedAt).toLocaleString()}</div>
-    <div class="row"><button id="send" class="pri" style="margin:0;width:auto">Send to Test Runner</button><button id="copy">Copy JSON</button></div>`;
-  $('send').onclick = send;
+    <div class="row"><button id="store" class="pri" style="margin:0;width:auto" title="Saves the Review panel values in the Test Runner's field pool (no test run needed)">Store in field pool</button><button id="send">Send to Test Runner</button><button id="copy">Copy JSON</button></div>
+    ${(cap.answers || []).length ? '' : '<div class="small">Tick “Include roster and answers” and capture again to store the field values, not only the score.</div>'}`;
+  $('store').onclick = () => send(true);
+  $('send').onclick = () => send(false);
   $('copy').onclick = async () => { await navigator.clipboard.writeText(JSON.stringify(cap)); $('status').textContent = 'Copied. In the Test Runner use “Import from 4Ps Forward” and paste.'; };
 }
 
-async function send() {
+// storeOnly: the Test Runner saves the capture in its field pool and opens the Field pool view.
+// Otherwise it opens the import screen (fill a run's 4Ps Forward scores or create a Record-mode run); that also stores the capture.
+async function send(storeOnly) {
   const url = $('url').value.trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { $('settings').open = true; $('url').focus(); $('status').textContent = 'Paste the Test Runner web app URL in Settings first.'; return; }
-  // The capture travels in the #hash: it stays in this browser and is not sent to any server by the URL itself.
-  await chrome.tabs.create({ url: url.replace(/#.*$/, '') + '#cap=' + SWDIFPF.encode(current) });
+  // The capture travels in the #hash to the Test Runner web app, which saves it in the data sheet.
+  await chrome.tabs.create({ url: url.replace(/#.*$/, '') + '#' + (storeOnly ? 'store&' : '') + 'cap=' + SWDIFPF.encode(current) });
 }
 
 async function init() {

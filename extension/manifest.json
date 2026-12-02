@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "SWDI Scoring Test Capture",
   "short_name": "SWDI Test Capture",
-  "description": "Read-only: captures the SWDI score, roster and answers from a 4Ps Forward Assessment Review and sends them to the SWDI Scoring Test Runner. Never edits or submits.",
-  "version": "1.0.0",
+  "description": "Read-only: captures the SWDI score, roster and answers from a 4Ps Forward Assessment Review and sends them to the SWDI Scoring Test Runner (test runs and the field pool). Never edits or submits.",
+  "version": "1.1.0",
   "minimum_chrome_version": "116",
   "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": [
