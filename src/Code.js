@@ -161,8 +161,11 @@ function saveRun(payloadJson, tester) {
       run.Revision = oldRev + 1;
     }
     var vals = [hdr.map(function (k) { var v = run[k]; return v === undefined || v === null ? '' : v; })];
-    if (rowIdx >= 0) sh.getRange(rowIdx + 2, 1, 1, hdr.length).setValues(vals);
-    else sh.getRange(sh.getLastRow() + 1, 1, 1, hdr.length).setValues(vals);
+    var row = rowIdx >= 0 ? rowIdx + 2 : sh.getLastRow() + 1, famCol = hdr.indexOf('Family ID (HHID)');
+    // Household IDs are text: without the text format Sheets turns 0600015303396 into the number 600015303396.
+    vals[0][famCol] = String(vals[0][famCol]);
+    sh.getRange(row, famCol + 1).setNumberFormat('@');
+    sh.getRange(row, 1, 1, hdr.length).setValues(vals);
     replaceRows_('Roster', id, stamp(p.roster || []));
     replaceRows_('Entries', id, stamp(p.entries || []));
     replaceRows_('Scores', id, stamp((p.scores || []).map(function (s) { s['Updated at'] = now; return s; })));

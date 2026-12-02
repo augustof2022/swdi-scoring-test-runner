@@ -341,6 +341,7 @@ function renderNav() {
   var runs = (who === 'mine' ? mine : all).filter(function (r) {
     if (S.openOnly && finished(r)) return false;
     if (!q) return true;
+    if (/^\d{6,}$/.test(q) && normFam(r['Family ID (HHID)']).indexOf(normFam(q)) >= 0) return true;   // a typed 0600… also finds a run saved as 600…
     return [r['Run ID'], r['Family ID (HHID)'], r['Household head'], r['Created by'], r['Last saved by'], r.Tester, r.Status, instanceName(r.Environment)].join(' ').toLowerCase().indexOf(q) >= 0;
   });
   $$('#runWho button').forEach(function (b) { b.classList.toggle('on', b.dataset.w === who); b.disabled = !me() && b.dataset.w === 'mine'; });
@@ -1371,7 +1372,7 @@ function runFromSaved(meta, d) {
   R.id = id; R.rev = meta.Revision === '' || meta.Revision === undefined ? null : Number(meta.Revision); R.createdBy = ownerOf(meta); R.savedBy = meta['Last saved by'] || ''; R.env = instanceName(meta.Environment); R.fpfUrl = meta['4Ps Forward link'] || '';
   R.appVer = String(meta['SWDI App version'] || ''); R.appAt = String(meta['SWDI App used (date & time)'] || ''); R.fpfAt = String(meta['4Ps Forward used (date & time)'] || '');
   R.fpfAssess = String(meta['4Ps Forward assessment'] || ''); R.exportLink = String(meta['Exported record link'] || '');
-  R.fam = meta['Family ID (HHID)']; R.mode = meta.Mode || 'Record'; R.date = String(meta['Interview date'] || '').slice(0, 10); R.status = meta.Status || 'Draft'; R.notes = meta.Notes || ''; if (meta['Food threshold'] !== '' && meta['Food threshold'] !== undefined) { R.food = meta['Food threshold']; R.pov = meta['Poverty threshold']; }
+  R.fam = meta['Family ID (HHID)'] === undefined || meta['Family ID (HHID)'] === null ? '' : String(meta['Family ID (HHID)']); R.mode = meta.Mode || 'Record'; R.date = String(meta['Interview date'] || '').slice(0, 10); R.status = meta.Status || 'Draft'; R.notes = meta.Notes || ''; if (meta['Food threshold'] !== '' && meta['Food threshold'] !== undefined) { R.food = meta['Food threshold']; R.pov = meta['Poverty threshold']; }
   R.thPeriod = String(meta['Threshold period'] || '').toLowerCase() === 'annual' ? 'Annual' : 'Monthly';
   var inv = function (list, label) { var L = LISTS[list]; var k = Object.keys(L).filter(function (x) { return L[x] === label; })[0]; return k ? Number(k) : 1; };
   R.roster = d.roster.sort(function (a, b) { return a['Member #'] - b['Member #']; }).map(function (r) { return { no: Number(r['Member #']), name: r.Name, age: Number(r.Age), sex: inv('sex', r.Sex), reln: inv('reln', r.Relationship), status: inv('memberstatus', r['Member status']) }; });
@@ -1402,7 +1403,8 @@ function openRun(id, tab, then) {
 }
 
 // ---------- import from 4Ps Forward ----------
-function normFam(x) { return String(x || '').replace(/\D/g, ''); }
+// Digits only, leading zeros dropped: a run saved before v2.6 may hold 0600015303396 as 600015303396 (Sheets made it a number).
+function normFam(x) { return String(x === null || x === undefined ? '' : x).replace(/\D/g, '').replace(/^0+(?=\d)/, ''); }
 function capFromText(txt) {
   txt = String(txt || '').trim(); if (!txt) return null;
   if (txt.charAt(0) === '{') { var o = JSON.parse(txt); if (!o || o.kind !== 'swdi-4psf-capture') throw new Error('This JSON is not from the SWDI Test Capture extension.'); return o; }
@@ -1417,6 +1419,8 @@ function applyCap(R, cap) {
   R.obs.fpf = Object.assign({}, o.values); R.obs.mode.fpf = 'level';
   if (cap.env) R.env = instanceName(cap.env); if (cap.url) R.fpfUrl = cap.url;
   if (cap.capturedAt) R.fpfAt = localStamp(new Date(cap.capturedAt));
+  // Same household, but the run lost the ID's leading zero: take the ID as 4Ps Forward shows it (saving fixes the sheet).
+  if (cap.hhid && String(R.fam) !== String(cap.hhid) && normFam(R.fam) === normFam(cap.hhid)) { notes.push('Family ID corrected to ' + esc(cap.hhid) + ' (the saved run had lost its leading zero).'); R.fam = String(cap.hhid); }
   var shown = [cap.period, cap.interviewDate ? 'Date ' + cap.interviewDate : '', cap.status ? 'Status ' + cap.status : '', cap.cml ? 'C/ML ' + cap.cml : '', cap.origin ? 'Origin ' + cap.origin : ''].filter(Boolean).join(' · ');
   if (shown) R.fpfAssess = shown;
   if (STATUSES.indexOf(R.status) < 2) R.status = 'Synced — verify scores';
