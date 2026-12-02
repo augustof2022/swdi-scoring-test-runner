@@ -75,6 +75,13 @@ The field pool keeps the values the 4Ps Forward **Assessment Review** panel show
 * **Field pool view.**
   * **Fields in the Review panel**: for each field, the indicator(s) that read it (4Ps Forward code, e.g. *G5 Ownership of Assets*, from the scoring engine's variable map), how many captures showed it, blanks, zeros, min–max and the values seen with counts (and code meanings). Filter by indicator (or *Not read by any indicator*) and to the fields *not in the BRVD form*. **Download CSV** exports the list, indicator included.
   * **Values shown** carry their meaning from the BRVD choice lists where the field has one, e.g. `1 = Yes ×12`, `5 = …`, so you can tell which codes a field actually records. Member age and status are listed as `@age` and `@status`.
+* **Panel shows codes or labels.** A field with a BRVD choice list is marked *shows codes* (`1`, `2`), *shows labels* (`Yes`, `No`), *codes and labels*, or *values not in the choice list*, judged from the stored values. The CSV export has the same column (`Panel shows`).
+* **Validation rules** (top of the Field pool) for the SWDI CMS Assistant reviewer extension:
+  * A rule flags a field for Return for Correction when it **is blank**, **is 0**, or **is blank or 0**, optionally **only when** another field (same member, or the household) has one of the ticked values, and optionally for members in an age range. Example: *flag `imprnt` when it is blank or 0 and `tenur` is 3 or 4*.
+  * The condition's values are tick boxes: the values seen in the captures (with counts and meanings), every other choice from the BRVD choice list (*not seen yet*), and any value you add. A ticked value also matches its code or label, so the rule works whichever form the page shows.
+  * **Test on stored captures** lists the households or members the rule would flag. A field the panel did not show, a condition field it did not show, and a member without a known age are never flagged.
+  * **Save rule** keeps it in the sheet's `Validation Rules` tab (`Rule ID`, `Enabled`, `Summary`, `Severity`, `Message`, `Rule JSON`, who and when). Untick **On** to leave a rule out of the export.
+  * **Export JSON for SWDI Assistant** produces the enabled rules in the Assistant's rule format, to paste in *Configuration → Validation rules → Edit rules*. A rule that only checks *is blank* with no condition uses the existing `"type": "empty"`, which every Assistant version accepts. Other rules use `"type": "required-when"` with `check` and `when: {fieldCode, scope, in: [...]}`, which needs the updated Assistant.
 * Extension 1.1.0 also sends each answer's label and section. Captures made with 1.0.0 store values without labels.
 
 ## Verdicts
