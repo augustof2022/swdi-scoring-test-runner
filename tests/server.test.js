@@ -7,7 +7,9 @@ const vm = require('vm'), fs = require('fs'), path = require('path');
 function fakeSpreadsheet() {
   const sheets = {};
   function mkSheet(name) {
-    const data = [];
+    const data = [], fmt = {};
+    // Like Google Sheets: a text of digits becomes a number (losing leading zeros) unless the cell is formatted as text ('@').
+    const coerce = (v, row, col) => typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v) && fmt[row + ',' + col] !== '@' ? Number(v) : v;
     const sh = {
       getName: () => name,
       getLastRow: () => { for (let i = data.length - 1; i >= 0; i--) if (data[i].some(v => v !== '' && v !== undefined)) return i + 1; return 0; },
@@ -15,8 +17,9 @@ function fakeSpreadsheet() {
       getRange(r, c, nr = 1, nc = 1) {
         const rg = {
           getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => ((data[r - 1 + i] || [])[c - 1 + j] ?? ''))),
-          setValues: vals => { vals.forEach((row, i) => { data[r - 1 + i] = data[r - 1 + i] || []; row.forEach((v, j) => { data[r - 1 + i][c - 1 + j] = v; }); }); return rg; },
-          setFontWeight: () => rg, setBackground: () => rg, setFontColor: () => rg, setNumberFormat: () => rg
+          setValues: vals => { vals.forEach((row, i) => { data[r - 1 + i] = data[r - 1 + i] || []; row.forEach((v, j) => { data[r - 1 + i][c - 1 + j] = coerce(v, r + i, c + j); }); }); return rg; },
+          setNumberFormat: f => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) fmt[(r + i) + ',' + (c + j)] = f; return rg; },
+          setFontWeight: () => rg, setBackground: () => rg, setFontColor: () => rg
         };
         return rg;
       },
@@ -69,6 +72,15 @@ test('saveRun assigns IDs, replaces a run\'s rows on re-save and deleteRun remov
   assert.equal(after.runs.length, 1); assert.equal(after.scores.length, 1);
   assert.equal(JSON.parse(ctx.getRun(id2)).roster.length, 2);
   assert.ok(ss._sheets.Log._data.length >= 4);
+});
+
+test('a 4Ps Forward household ID keeps its leading zero in the Runs sheet, on create and on re-save', () => {
+  const { ctx } = load();
+  const id = JSON.parse(ctx.saveRun(JSON.stringify(payload('', '0600015303396', 1)), 't')).id;
+  const fam = () => JSON.parse(ctx.getBootstrap()).runs.find(r => r['Run ID'] === id)['Family ID (HHID)'];
+  assert.equal(fam(), '0600015303396');
+  ctx.saveRun(JSON.stringify(payload(id, '0600015303396', 2)), 't');
+  assert.equal(fam(), '0600015303396');
 });
 
 test('getRuns returns the roster, entries and scores of several runs in one call', () => {
