@@ -1676,7 +1676,7 @@ function editRule(r) {
 }
 function ruleCardHtml(P, byKey) {
   var rules = P.rules || [], E = S.ruleEdit, h = '<div class="card" id="ruleCard"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Validation rules</h3><span>' +
-    '<button class="btn sm pri" id="rNew">New rule</button> <button class="btn sm" id="rExport"' + (rules.some(function (r) { return r.enabled; }) ? '' : ' disabled') + '>Export JSON for SWDI Assistant</button></span></div>' +
+    '<button class="btn sm pri" id="rNew">New rule</button> <button class="btn sm" id="rExport"' + (rules.some(function (r) { return r.enabled; }) ? '' : ' disabled') + '>Export rules file for SWDI Assistant</button></span></div>' +
     '<p class="small muted">A rule flags a field for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0 and A is 1, 2, 3, 6, 7 or 9</i>. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
   if (rules.length) h += '<table><tr><th>Rule</th><th>What it flags</th><th>Severity</th><th class="num">On</th><th></th></tr>' + rules.map(function (r) {
     return '<tr><td style="white-space:nowrap"><b>' + esc(r.id) + '</b><div class="small muted">' + esc(r.updatedBy || r.createdBy || '') + '</div></td><td>' + esc(SWDIPool.describeRule(r)) + '<div class="small muted">' + esc(r.message) + '</div></td><td><span class="pill">' + esc(r.severity) + '</span></td>' +
@@ -1684,8 +1684,8 @@ function ruleCardHtml(P, byKey) {
   }).join('') + '</table>';
   else if (!E) h += '<p class="small">No rules yet. Click <b>New rule</b>, or <b>New rule</b> next to a field below.</p>';
   if (S.ruleExport) {
-    h += '<div style="margin-top:12px"><h4>JSON for the SWDI CMS Assistant</h4><p class="small muted">' + S.ruleExport.n + ' enabled rule(s). Paste it in the Assistant: <b>Configuration → Validation rules → Edit rules</b>. ' +
-      (S.ruleExport.newType ? '<b>Rules with <code>"type": "required-when"</code> need the updated Assistant</b> (older versions reject them); rules with <code>"type": "empty"</code> work in every version.' : 'All of them use the <code>"empty"</code> type, which every Assistant version understands.') +
+    h += '<div style="margin-top:12px"><h4>Rules file for the SWDI CMS Assistant</h4><p class="small muted">' + S.ruleExport.n + ' enabled rule(s). Download the .json file, then either import it in the Assistant (<b>Configuration → Import rules file</b>), or, to build the rules into a release for every reviewer, replace <code>extension/builtin-rules.json</code> in the Assistant code with it. ' +
+      (S.ruleExport.newType ? '<b>Rules with <code>"type": "conditional"</code> need Assistant v2.9.0 or later</b>; rules with <code>"type": "empty"</code> work in every version.' : 'All of them use the <code>"empty"</code> type, which every Assistant version understands.') +
       '</p><textarea id="rJson" readonly rows="10" style="width:100%;font-family:monospace;font-size:12px">' + esc(S.ruleExport.json) + '</textarea><div class="row" style="margin-top:6px"><button class="btn sm pri" id="rCopy">Copy</button><button class="btn sm" id="rDown">Download .json</button><button class="btn sm" id="rClose">Close</button></div></div>';
   }
   if (E) h += ruleEditorHtml(E, P, byKey);
@@ -1733,8 +1733,8 @@ function bindRuleCard(P, byKey, redraw) {
   var setRules = function (j) { var o = JSON.parse(j); P.rules = o.rules; return o; };
   $('#rNew').onclick = function () { S.ruleEdit = editRule(null); S.ruleTest = null; redraw(); };
   $('#rExport').onclick = function () {
-    var on = (P.rules || []).filter(function (r) { return r.enabled; }).map(SWDIPool.toAssistantRule);
-    S.ruleExport = { n: on.length, newType: on.some(function (r) { return r.type !== 'empty'; }), json: JSON.stringify(on, null, 2) }; redraw();
+    var enabled = (P.rules || []).filter(function (r) { return r.enabled; }), on = enabled.map(SWDIPool.toAssistantRule);
+    S.ruleExport = { n: on.length, newType: on.some(function (r) { return r.type !== 'empty'; }), json: SWDIPool.toRuleFile(enabled) }; redraw();
   };
   if ($('#rCopy')) $('#rCopy').onclick = function () { var t = $('#rJson'); t.select(); try { navigator.clipboard.writeText(t.value).then(function () { toast('Copied'); }, function () { document.execCommand('copy'); toast('Copied'); }); } catch (e) { document.execCommand('copy'); toast('Copied'); } };
   if ($('#rDown')) $('#rDown').onclick = function () { var url = URL.createObjectURL(new Blob([S.ruleExport.json], { type: 'application/json' })), x = document.createElement('a'); x.href = url; x.download = 'swdi-validation-rules-' + today() + '.json'; document.body.appendChild(x); x.click(); x.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000); };

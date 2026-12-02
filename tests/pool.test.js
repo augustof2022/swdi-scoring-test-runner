@@ -103,10 +103,18 @@ test('testRule flags only where the field is shown, the condition matches (code 
   assert.throws(() => P.testRule(rule({ check: '' }), db.values, db.members, db.captures), /blank, 0/);
 });
 
-test('toAssistantRule writes the SWDI CMS Assistant rule format', () => {
-  assert.deepEqual(P.toAssistantRule(rule()), { id: 'VR-001', fieldCode: 'radio', scope: 'household', severity: 'review', message: 'Radio is 0 although owned.',
-    type: 'required-when', check: 'empty-or-zero', when: { fieldCode: 'own_radio', scope: 'household', in: ['Yes', '1'] }, source: 'SWDI Scoring Test Runner field pool' });
+test('toAssistantRule writes the SWDI CMS Assistant v2.9 rule format', () => {
+  assert.deepEqual(P.toAssistantRule(rule()), { id: 'VR-001', name: 'radio when own_radio is Yes', fieldCode: 'radio', scope: 'household', severity: 'review',
+    message: 'Radio is 0 although owned.', type: 'conditional', expect: { op: 'nonzero' },
+    when: { match: 'all', conditions: [{ fieldCode: 'own_radio', scope: 'household', op: 'in', values: ['Yes', '1'] }] }, source: 'SWDI Scoring Test Runner field pool' });
+  assert.deepEqual(P.toAssistantRule(rule({ check: 'zero' })).expect, { op: 'nonzero', allowBlank: true });
+  assert.deepEqual(P.toAssistantRule(rule({ when: { scope: 'household', code: 'own_radio', values: ['Yes'], match: ['Own house;', '1', 'Own house'] } })).when.conditions[0].values, ['Own house', '1']);
+  assert.deepEqual(P.toAssistantRule(rule({ check: 'empty' })).expect, { op: 'not-blank' });
   const old = P.toAssistantRule(rule({ field: { scope: 'member', code: 'orgmem' }, when: null, check: 'empty', minAge: 15, maxAge: '' }));
   assert.equal(old.type, 'empty', 'an unconditional blank check uses the type older Assistant versions understand');
+  assert.equal(old.name, 'orgmem not blank check');
   assert.equal(old.minAge, 15); assert.equal('maxAge' in old, false); assert.equal('when' in old, false);
+  const file = JSON.parse(P.toRuleFile([rule()], '2026-12-02T00:00:00.000Z'));
+  assert.equal(file.format, 'swdi-validation-rules'); assert.equal(file.version, 1); assert.equal(file.count, 1);
+  assert.equal(file.rules[0].type, 'conditional');
 });

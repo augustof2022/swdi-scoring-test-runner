@@ -199,13 +199,16 @@
     return out;
   }
 
-  /** Rule → the SWDI CMS Assistant's validation-rule JSON. An unconditional "is blank" rule uses the existing "empty" type, which older versions understand. */
+  /** Rule → the SWDI CMS Assistant (v2.9+) validation rule. An unconditional "is blank" rule uses the "empty" type, which every
+   *  Assistant version understands; the others use "conditional": a finding when the condition holds and the answer is not as expected. */
+  var EXPECT = { 'empty': { op: 'not-blank' }, 'zero': { op: 'nonzero', allowBlank: true }, 'empty-or-zero': { op: 'nonzero' } };
   function toAssistantRule(r) {
-    var o = { id: r.id, fieldCode: r.field.code, scope: r.field.scope, severity: r.severity, message: str(r.message) };
+    var o = { id: r.id, name: ruleName(r), fieldCode: r.field.code, scope: r.field.scope, severity: r.severity, message: str(r.message) };
     if (!r.when && r.check === 'empty') o.type = 'empty';
     else {
-      o.type = 'required-when'; o.check = r.check;
-      if (r.when) o.when = { fieldCode: r.when.code, scope: r.when.scope, in: (r.when.match || []).map(str) };
+      o.type = 'conditional';
+      o.expect = JSON.parse(JSON.stringify(EXPECT[r.check]));
+      if (r.when) o.when = { match: 'all', conditions: [{ fieldCode: r.when.code, scope: r.when.scope, op: 'in', values: uniq((r.when.match || []).map(function (v) { return str(v).replace(/[\s;,]+$/, ''); }).filter(Boolean)) }] };
     }
     if (r.field.scope === 'member') {
       if (r.minAge !== '' && r.minAge != null) o.minAge = Number(r.minAge);
@@ -214,9 +217,21 @@
     o.source = 'SWDI Scoring Test Runner field pool';
     return o;
   }
+  function uniq(list) { return list.filter(function (v, i) { return list.indexOf(v) === i; }); }
+  function ruleName(r) {
+    var s = r.field.code + ' ' + CHECKS[r.check].replace(/^is /, 'not ') + ' check';
+    if (r.when) s = r.field.code + ' when ' + r.when.code + ' is ' + (r.when.values || r.when.match || []).join(', ');
+    return s.length > 120 ? s.slice(0, 117) + '...' : s;
+  }
+  /** The rules file the Assistant imports (Configuration → Import rules file) or ships as extension/builtin-rules.json. */
+  function toRuleFile(rules, exportedAt) {
+    var list = (rules || []).map(toAssistantRule);
+    return JSON.stringify({ format: 'swdi-validation-rules', version: 1, title: 'SWDI validation rules from the Scoring Test Runner',
+      exportedAt: exportedAt || new Date().toISOString(), count: list.length, rules: list }, null, 2) + '\n';
+  }
 
   var api = { DEFAULT_REDACT: DEFAULT_REDACT, FILLED: FILLED, BLANK: BLANK, PSEUDO: PSEUDO, CHECKS: CHECKS, SEVERITIES: SEVERITIES,
     assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog,
-    isZero: isZero, validateRule: validateRule, describeRule: describeRule, testRule: testRule, toAssistantRule: toAssistantRule };
+    isZero: isZero, validateRule: validateRule, describeRule: describeRule, testRule: testRule, toAssistantRule: toAssistantRule, toRuleFile: toRuleFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SWDIPool = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);
