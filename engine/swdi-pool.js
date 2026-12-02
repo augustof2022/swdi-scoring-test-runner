@@ -2,14 +2,14 @@
    Shared by the web app (builds the rows it sends; preview mode), the Apps Script back end (catalog + comparison) and the tests.
    - toRows:   capture package → rows for the Captures, Capture Members, Capture Values and Panel Fields tabs (identity fields redacted).
    - catalog:  stored rows → one entry per panel field: label, section, how often shown, blank / zero counts, min–max, most common values.
-   - crosstab: stored rows → how the values of two fields occur together (household × household, member × member, household × member). */
+   - rules:    validate / describe a validation rule, test it on the stored captures, export it for the SWDI CMS Assistant. */
 (function (root) {
   'use strict';
 
   // Identity and free-text answers are stored only as "(filled)" or blank: enough to write a rule about them, without keeping who it was.
   var DEFAULT_REDACT = '(^|_)(first|middle|last|maiden|given|sur|full|ext|suffix)?_?name(_|$)|birth|bday|dob|address|street|purok|sitio|contact|phone|mobile|cellphone|telephone|email|philsys|psn|signature|photo|image|latitude|longitude|gps|remarks|comment|specify|notes?$';
   var LABEL_REDACT = /\b(name|birth ?date|date of birth|address|contact|phone|mobile|e-?mail|philsys|specify|remarks)\b/i;
-  var FILLED = '(filled)', NOT_SHOWN = '(not shown)', BLANK = '(blank)';
+  var FILLED = '(filled)', BLANK = '(blank)';
   var PSEUDO = {
     '@age': { key: '@age', scope: 'member', code: '@age', label: 'Member age (age at interview, else the tab badge)', section: 'Roster (member tabs)' },
     '@status': { key: '@status', scope: 'member', code: '@status', label: 'Member status (tab badge / Demography)', section: 'Roster (member tabs)' }
@@ -103,72 +103,135 @@
     });
   }
 
-  var AGE_BANDS = [[0, 4, '0–4'], [5, 9, '5–9'], [10, 14, '10–14'], [15, 17, '15–17'], [18, 29, '18–29'], [30, 59, '30–59'], [60, 200, '60+']];
-  function grouper(mode, key) {
-    if (mode === 'zero') return function (v) {
-      if (v === NOT_SHOWN || v === BLANK || v === FILLED) return v;
-      if (!isNum(v)) return v;
-      var n = toNum(v); return n === 0 ? '0' : n > 0 ? '> 0' : '< 0';
-    };
-    if (mode === 'range') return function (v) {
-      if (!isNum(v)) return v;
-      var n = toNum(v);
-      if (key === '@age' || /(^|:)age$/.test(key)) { for (var i = 0; i < AGE_BANDS.length; i++) if (n >= AGE_BANDS[i][0] && n <= AGE_BANDS[i][1]) return AGE_BANDS[i][2]; return v; }
-      if (n < 0) return '< 0'; if (n === 0) return '0'; if (n < 10) return '1–9'; if (n < 100) return '10–99'; if (n < 1000) return '100–999';
-      if (n < 10000) return '1,000–9,999'; if (n < 100000) return '10,000–99,999'; return '100,000+';
-    };
-    return function (v) { return v; };
+  // ---------- validation rules (designed here, exported to the SWDI CMS Assistant reviewer extension) ----------
+  // Rule: {id, enabled, field: {scope, code}, when: null | {scope, code, values: [as picked], match: [every token accepted: codes and labels]},
+  //        check: 'empty' | 'zero' | 'empty-or-zero', minAge, maxAge, severity: 'review' | 'warning' | 'error', message}
+  var CHECKS = { 'empty': 'is blank', 'zero': 'is 0', 'empty-or-zero': 'is blank or 0' };
+  var SEVERITIES = ['review', 'warning', 'error'];
+  var CODE_RE = /^[a-z][a-z0-9_]*$/i;
+
+  function isZero(v) {
+    var t = str(v).replace(/[₱,\s]/g, '').replace(/^P(?=[\d.])/i, '');
+    return t !== '' && isFinite(Number(t)) && Number(t) === 0;
+  }
+  function failsCheck(check, v) {
+    v = str(v);
+    if (v === FILLED) return false;
+    if (check === 'empty') return v === '';
+    if (check === 'zero') return isZero(v);
+    return v === '' || isZero(v);
+  }
+  function validateRule(r) {
+    var e = [];
+    if (!r || typeof r !== 'object') return ['The rule is empty.'];
+    if (!r.field || !CODE_RE.test(r.field.code || '')) e.push('Choose the field to flag.');
+    if (r.field && ['household', 'member'].indexOf(r.field.scope) < 0) e.push('The field to flag must be a household or member field.');
+    if (!CHECKS[r.check]) e.push('Choose what makes the field wrong (blank, 0, or blank or 0).');
+    if (SEVERITIES.indexOf(r.severity) < 0) e.push('Severity must be review, warning or error.');
+    if (!str(r.message) || str(r.message).length > 1500) e.push('Write a message (1–1500 characters) for the reviewer.');
+    if (r.when) {
+      if (!CODE_RE.test(r.when.code || '') || ['household', 'member'].indexOf(r.when.scope) < 0) e.push('Choose the field the rule depends on.');
+      else if (r.when.scope === 'member' && r.field && r.field.scope === 'household') e.push('A household field cannot depend on a member field (which member?).');
+      if (!(r.when.match || []).length) e.push('Tick at least one value of ' + (r.when.code || 'the condition field') + '.');
+      if (r.field && r.when.code === r.field.code && r.when.scope === r.field.scope) e.push('The condition field must differ from the field to flag.');
+    }
+    ['minAge', 'maxAge'].forEach(function (k) {
+      if (r[k] === undefined || r[k] === null || r[k] === '') return;
+      if (!(Number(r[k]) >= 0 && Number(r[k]) <= 125 && Number(r[k]) % 1 === 0)) e.push('Ages must be whole numbers from 0 to 125.');
+      else if (!r.field || r.field.scope !== 'member') e.push('An age range needs a member field.');
+    });
+    if (r.minAge !== undefined && r.minAge !== '' && r.maxAge !== undefined && r.maxAge !== '' && Number(r.minAge) > Number(r.maxAge)) e.push('The minimum age is above the maximum age.');
+    return e;
   }
 
-  /** How two fields' values occur together. opts: {a, b: catalog keys; groupA, groupB: 'exact' | 'zero' | 'range'; env: only this environment}. */
-  function crosstab(values, members, captures, opts) {
-    var A = opts.a, B = opts.b, env = opts.env || '', capInfo = {};
+  /** One sentence describing the rule. */
+  function describeRule(r) {
+    var who = r.field.scope === 'member' ? 'member' + (ageText(r) ? ' ' + ageText(r) : '') : 'household';
+    var s = 'Flag ' + r.field.code + ' (' + who + ') when it ' + CHECKS[r.check];
+    if (r.when) s += ' and ' + r.when.code + (r.when.scope !== r.field.scope ? ' (' + r.when.scope + ')' : '') + ' is ' + (r.when.values || r.when.match).join(', ');
+    return s + '.';
+  }
+  function ageText(r) {
+    var lo = r.minAge === '' || r.minAge === undefined || r.minAge === null ? null : Number(r.minAge), hi = r.maxAge === '' || r.maxAge === undefined || r.maxAge === null ? null : Number(r.maxAge);
+    return lo !== null && hi !== null ? 'aged ' + lo + '–' + hi : lo !== null ? 'aged ' + lo + '+' : hi !== null ? 'aged up to ' + hi : '';
+  }
+
+  /** Runs a rule over the stored captures: which households / members it would flag. */
+  function testRule(r, values, members, captures) {
+    var errs = validateRule(r); if (errs.length) throw new Error(errs.join(' '));
+    var capInfo = {}, caps = {};
     (captures || []).forEach(function (c) { capInfo[c['Capture ID']] = c; });
-    var keep = function (id) { return !env || (capInfo[id] && capInfo[id].Environment === env); };
-    var caps = {};
-    function cap(id) { return caps[id] || (caps[id] = { hh: {}, m: {} }); }
-    function mem(id, no) { var c = cap(id); return c.m[no] || (c.m[no] = {}); }
-    (values || []).forEach(function (r) {
-      var id = r['Capture ID']; if (!keep(id)) return;
-      var no = Number(r['Member #']) || 0, v = str(r.Value) === '' ? BLANK : str(r.Value);
-      if (no > 0) mem(id, no)['member:' + str(r.Code)] = v; else cap(id).hh['household:' + str(r.Code)] = v;
+    function cap(id) { return caps[id] || (caps[id] = { hh: {}, m: {}, age: {} }); }
+    (values || []).forEach(function (v) {
+      var no = Number(v['Member #']) || 0, c = cap(v['Capture ID']);
+      if (no > 0) (c.m[no] = c.m[no] || {})[str(v.Code)] = str(v.Value); else c.hh[str(v.Code)] = str(v.Value);
     });
-    (members || []).forEach(function (m) {
-      var id = m['Capture ID']; if (!keep(id)) return;
-      var rec = mem(id, Number(m['Member #']) || 0);
-      rec['@age'] = str(m.Age) === '' ? BLANK : str(m.Age);
-      rec['@status'] = str(m['Member status']) === '' ? BLANK : str(m['Member status']);
-    });
-    var scopeA = A.charAt(0) === '@' || A.indexOf('member:') === 0 ? 'member' : 'household';
-    var scopeB = B.charAt(0) === '@' || B.indexOf('member:') === 0 ? 'member' : 'household';
-    var gA = grouper(opts.groupA, A), gB = grouper(opts.groupB, B), counts = {}, examples = {}, rows = {}, cols = {}, pairs = 0;
-    function put(id, no, va, vb) {
-      if (va === undefined && vb === undefined) return;
-      var ra = gA(va === undefined ? NOT_SHOWN : va), cb = gB(vb === undefined ? NOT_SHOWN : vb), k = ra + '\u0001' + cb;
-      rows[ra] = 1; cols[cb] = 1; pairs++;
-      counts[k] = (counts[k] || 0) + 1;
-      var ex = examples[k] || (examples[k] = []);
-      if (ex.length < 8) {
-        var c = capInfo[id] || {}, m = no ? caps[id].m[no] : null;
-        ex.push({ capture: id, hhid: c['Household ID'] || '', env: c.Environment || '', period: c.Period || '', member: no || 0,
-          age: m && m['@age'] !== undefined && m['@age'] !== BLANK ? m['@age'] : '', a: va === undefined ? NOT_SHOWN : va, b: vb === undefined ? NOT_SHOWN : vb });
-      }
-    }
+    (members || []).forEach(function (m) { var a = str(m.Age); cap(m['Capture ID']).age[Number(m['Member #']) || 0] = a === '' ? null : Number(a); });
+    var match = {}; ((r.when && r.when.match) || []).forEach(function (t) { match[str(t).toLowerCase()] = 1; });
+    var lo = r.minAge === '' || r.minAge == null ? null : Number(r.minAge), hi = r.maxAge === '' || r.maxAge == null ? null : Number(r.maxAge);
+    var out = { checked: 0, conditionMet: 0, flagged: [], captures: 0 };
     Object.keys(caps).forEach(function (id) {
-      var c = caps[id], nos = Object.keys(c.m).map(Number).filter(function (n) { return n > 0; }).sort(function (x, y) { return x - y; });
-      if (scopeA === 'household' && scopeB === 'household') { put(id, 0, c.hh[A], c.hh[B]); return; }
-      nos.forEach(function (no) {
-        var m = c.m[no];
-        put(id, no, scopeA === 'household' ? c.hh[A] : m[A], scopeB === 'household' ? c.hh[B] : m[B]);
+      var c = caps[id], info = capInfo[id] || {}, units = [];
+      out.captures++;
+      if (r.field.scope === 'household') units.push({ no: 0, rec: c.hh });
+      else Object.keys(c.m).map(Number).sort(function (a, b) { return a - b; }).forEach(function (no) { units.push({ no: no, rec: c.m[no] }); });
+      units.forEach(function (u) {
+        if (!Object.prototype.hasOwnProperty.call(u.rec, r.field.code)) return;   // the panel did not show the field
+        if (lo !== null || hi !== null) {
+          var age = c.age[u.no];
+          if (age === null || age === undefined || isNaN(age) || (lo !== null && age < lo) || (hi !== null && age > hi)) return;   // never assume an age
+        }
+        out.checked++;
+        var a = '';
+        if (r.when) {
+          var src = r.when.scope === 'household' ? c.hh : u.rec;
+          if (!Object.prototype.hasOwnProperty.call(src, r.when.code)) return;
+          a = src[r.when.code];
+          if (!match[a.toLowerCase()]) return;
+        }
+        out.conditionMet++;
+        var b = u.rec[r.field.code];
+        if (!failsCheck(r.check, b)) return;
+        out.flagged.push({ capture: id, hhid: info['Household ID'] || '', env: info.Environment || '', period: info.Period || '', member: u.no,
+          age: u.no && c.age[u.no] !== null && c.age[u.no] !== undefined ? c.age[u.no] : '', a: a, b: b });
       });
     });
-    var rowList = sortValues(Object.keys(rows)), colList = sortValues(Object.keys(cols));
-    var unit = scopeA === 'household' && scopeB === 'household' ? 'household' : 'member';
-    return { a: A, b: B, unit: unit, pairs: pairs, rows: rowList, cols: colList, counts: counts, examples: examples,
-      captures: Object.keys(caps).length };
+    return out;
   }
 
-  var api = { DEFAULT_REDACT: DEFAULT_REDACT, FILLED: FILLED, NOT_SHOWN: NOT_SHOWN, BLANK: BLANK, PSEUDO: PSEUDO,
-    assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog, crosstab: crosstab };
+  /** Rule → the SWDI CMS Assistant (v2.9+) validation rule. An unconditional "is blank" rule uses the "empty" type, which every
+   *  Assistant version understands; the others use "conditional": a finding when the condition holds and the answer is not as expected. */
+  var EXPECT = { 'empty': { op: 'not-blank' }, 'zero': { op: 'nonzero', allowBlank: true }, 'empty-or-zero': { op: 'nonzero' } };
+  function toAssistantRule(r) {
+    var o = { id: r.id, name: ruleName(r), fieldCode: r.field.code, scope: r.field.scope, severity: r.severity, message: str(r.message) };
+    if (!r.when && r.check === 'empty') o.type = 'empty';
+    else {
+      o.type = 'conditional';
+      o.expect = JSON.parse(JSON.stringify(EXPECT[r.check]));
+      if (r.when) o.when = { match: 'all', conditions: [{ fieldCode: r.when.code, scope: r.when.scope, op: 'in', values: uniq((r.when.match || []).map(function (v) { return str(v).replace(/[\s;,]+$/, ''); }).filter(Boolean)) }] };
+    }
+    if (r.field.scope === 'member') {
+      if (r.minAge !== '' && r.minAge != null) o.minAge = Number(r.minAge);
+      if (r.maxAge !== '' && r.maxAge != null) o.maxAge = Number(r.maxAge);
+    }
+    o.source = 'SWDI Scoring Test Runner field pool';
+    return o;
+  }
+  function uniq(list) { return list.filter(function (v, i) { return list.indexOf(v) === i; }); }
+  function ruleName(r) {
+    var s = r.field.code + ' ' + CHECKS[r.check].replace(/^is /, 'not ') + ' check';
+    if (r.when) s = r.field.code + ' when ' + r.when.code + ' is ' + (r.when.values || r.when.match || []).join(', ');
+    return s.length > 120 ? s.slice(0, 117) + '...' : s;
+  }
+  /** The rules file the Assistant imports (Configuration → Import rules file) or ships as extension/builtin-rules.json. */
+  function toRuleFile(rules, exportedAt) {
+    var list = (rules || []).map(toAssistantRule);
+    return JSON.stringify({ format: 'swdi-validation-rules', version: 1, title: 'SWDI validation rules from the Scoring Test Runner',
+      exportedAt: exportedAt || new Date().toISOString(), count: list.length, rules: list }, null, 2) + '\n';
+  }
+
+  var api = { DEFAULT_REDACT: DEFAULT_REDACT, FILLED: FILLED, BLANK: BLANK, PSEUDO: PSEUDO, CHECKS: CHECKS, SEVERITIES: SEVERITIES,
+    assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog,
+    isZero: isZero, validateRule: validateRule, describeRule: describeRule, testRule: testRule, toAssistantRule: toAssistantRule, toRuleFile: toRuleFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SWDIPool = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

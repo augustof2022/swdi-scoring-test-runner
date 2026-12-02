@@ -23,7 +23,9 @@ var SCHEMA = {
     'SWDI total', 'LOWB', 'Partial', 'ES (re-scaled)', 'SA (re-scaled)', 'Indicator levels'],
   'Capture Members': ['Capture ID', 'Member #', 'Age', 'Age source', 'Member status'],
   'Capture Values': ['Capture ID', 'Member #', 'Code', 'Value'],
-  'Panel Fields': ['Key', 'Scope', 'Code', 'Label', 'Section', 'In BRVD form', 'First seen', 'Last seen', 'Notes']
+  'Panel Fields': ['Key', 'Scope', 'Code', 'Label', 'Section', 'In BRVD form', 'First seen', 'Last seen', 'Notes'],
+  // Validation rules designed from the field pool, for the SWDI CMS Assistant reviewer extension. Rule JSON is the source; Summary is for reading.
+  'Validation Rules': ['Rule ID', 'Enabled', 'Summary', 'Severity', 'Message', 'Rule JSON', 'Created by', 'Created at', 'Updated by', 'Updated at']
 };
 
 function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
@@ -293,14 +295,53 @@ function getFieldPool() {
     return { id: r['Capture ID'], hhid: r['Household ID'], env: r.Environment, period: r.Period, status: r['Assessment status'],
       capturedAt: r['Captured at'], storedAt: r['Stored at'], storedBy: r['Stored by'], members: r.Members, answers: r.Answers, notRead: r['Not read'] };
   }).sort(function (a, b) { return String(b.storedAt).localeCompare(String(a.storedAt)); });
-  return JSON.stringify({ captures: list, catalog: SWDIPool.catalog(table_('Capture Values'), table_('Panel Fields'), table_('Capture Members')) });
+  return JSON.stringify({ captures: list, catalog: SWDIPool.catalog(table_('Capture Values'), table_('Panel Fields'), table_('Capture Members')), rules: rules_() });
 }
 
-/** How two fields' values occur together. optsJson: {a, b, groupA, groupB, env}. */
-function getFieldCrosstab(optsJson) {
-  var o = typeof optsJson === 'string' ? JSON.parse(optsJson) : optsJson;
-  return JSON.stringify(SWDIPool.crosstab(table_('Capture Values'), table_('Capture Members'), table_('Captures'), o));
+function rules_() {
+  return table_('Validation Rules').map(function (r) {
+    var o; try { o = JSON.parse(r['Rule JSON']); } catch (e) { return null; }
+    o.id = String(r['Rule ID']); o.enabled = String(r.Enabled).toLowerCase() !== 'no' && r.Enabled !== false;
+    o.createdBy = r['Created by']; o.updatedBy = r['Updated by']; o.updatedAt = r['Updated at'];
+    return o;
+  }).filter(Boolean);
 }
+
+/** Creates (no id) or updates a validation rule. Returns {id, rules}. */
+function saveValidationRule(ruleJson, tester) {
+  var r = typeof ruleJson === 'string' ? JSON.parse(ruleJson) : ruleJson;
+  var errs = SWDIPool.validateRule(r); if (errs.length) throw new Error(errs.join(' '));
+  return withLock_(function () {
+    var who = user_() || String(tester || '').trim() || 'unknown', now = Utilities.formatDate(new Date(), ss_().getSpreadsheetTimeZone(), 'yyyy-MM-dd HH:mm');
+    var sh = sheet_('Validation Rules'), hdr = SCHEMA['Validation Rules'], last = sh.getLastRow();
+    var ids = last >= 2 ? sh.getRange(2, 1, last - 1, 1).getValues().map(function (x) { return String(x[0]); }) : [];
+    var idx = r.id ? ids.indexOf(String(r.id)) : -1, old = idx >= 0 ? sh.getRange(idx + 2, 1, 1, hdr.length).getValues()[0] : null;
+    if (!r.id || idx < 0) { var n = 1; do { r.id = 'VR-' + ('00' + n).slice(-3); n++; } while (ids.indexOf(r.id) >= 0); }
+    var keep = { id: r.id, field: r.field, when: r.when || null, check: r.check, minAge: r.minAge === '' ? undefined : r.minAge, maxAge: r.maxAge === '' ? undefined : r.maxAge, severity: r.severity, message: r.message };
+    var row = { 'Rule ID': r.id, Enabled: r.enabled === false ? 'No' : 'Yes', Summary: SWDIPool.describeRule(r), Severity: r.severity, Message: r.message, 'Rule JSON': JSON.stringify(keep),
+      'Created by': old ? old[hdr.indexOf('Created by')] : who, 'Created at': old ? old[hdr.indexOf('Created at')] : now, 'Updated by': who, 'Updated at': now };
+    var vals = [hdr.map(function (k) { return row[k] === undefined || row[k] === null ? '' : String(row[k]); })];
+    var rg = idx >= 0 ? sh.getRange(idx + 2, 1, 1, hdr.length) : sh.getRange(sh.getLastRow() + 1, 1, 1, hdr.length);
+    rg.setNumberFormat('@'); rg.setValues(vals);
+    log_(who, r.id, old ? 'Updated validation rule' : 'Created validation rule', row.Summary);
+    return JSON.stringify({ id: r.id, rules: rules_() });
+  });
+}
+
+function deleteValidationRule(id, tester) {
+  return withLock_(function () {
+    var n = deleteRowsById_('Validation Rules', String(id));
+    if (n) log_(user_() || tester, id, 'Deleted validation rule', '');
+    return JSON.stringify({ rules: rules_() });
+  });
+}
+
+/** Runs a rule over every stored capture: {checked, conditionMet, flagged[], captures}. */
+function testValidationRule(ruleJson) {
+  var r = typeof ruleJson === 'string' ? JSON.parse(ruleJson) : ruleJson;
+  return JSON.stringify(SWDIPool.testRule(r, table_('Capture Values'), table_('Capture Members'), table_('Captures')));
+}
+
 
 function log_(tester, runId, action, details) {
   try { sheet_('Log').appendRow([new Date(), tester || '', runId || '', action, details || '']); } catch (e) {}

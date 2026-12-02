@@ -201,7 +201,27 @@ test('saveCapture stores a capture in the field pool, replaces a re-capture of t
   assert.equal(pool.captures.length, 2);
   const radio = pool.catalog.find(f => f.key === 'household:radio');
   assert.deepEqual(radio.top, [['0', 1], ['3', 1]]); assert.equal(radio.notes, 'Rule idea: 0 but owned');
-  const x = JSON.parse(ctx.getFieldCrosstab(JSON.stringify({ a: 'household:radio', b: 'household:own_radio' })));
-  assert.equal(x.counts['3\u0001Yes'], 1); assert.equal(x.counts['0\u0001(not shown)'], 1);
   assert.ok(ss._sheets.Log._data.some(r => r[3] === 'Replaced capture'));
+});
+
+test('validation rules are saved in the sheet, updated in place, tested on the pool and deleted', () => {
+  const { ctx, ss } = load();
+  ctx.getBootstrap();
+  ctx.Session.getActiveUser = () => ({ getEmail: () => '' });   // no Google identity: the typed tester name is used
+  const P = require('../engine/swdi-pool');
+  const cap = { kind: 'swdi-4psf-capture', capturedAt: '2026-12-01T02:00:00Z', env: 'Preprod', hhid: '0123456789012', period: '2026 Q4', interviewDate: '2026-11-20',
+    score: { indicators: {} }, members: [], answers: [{ scope: 'household', memberIndex: 0, code: 'radio', value: '0' }, { scope: 'household', memberIndex: 0, code: 'own_radio', value: '1' }] };
+  ctx.saveCapture(JSON.stringify(P.toRows(cap)), 'Ana');
+  const r = { field: { scope: 'household', code: 'radio' }, when: { scope: 'household', code: 'own_radio', values: ['Yes'], match: ['Yes', '1'] }, check: 'zero', severity: 'warning', message: 'Owned but 0.' };
+  assert.throws(() => ctx.saveValidationRule(JSON.stringify(Object.assign({}, r, { message: '' })), 'Ana'), /message/);
+  const a = JSON.parse(ctx.saveValidationRule(JSON.stringify(r), 'Ana'));
+  assert.equal(a.id, 'VR-001'); assert.equal(a.rules.length, 1); assert.equal(a.rules[0].enabled, true);
+  const row = ss._sheets['Validation Rules']._data[1];
+  assert.equal(row[2], 'Flag radio (household) when it is 0 and own_radio is Yes.');
+  const b = JSON.parse(ctx.saveValidationRule(JSON.stringify(Object.assign({}, r, { id: 'VR-001', enabled: false })), 'Ben'));
+  assert.equal(b.rules.length, 1); assert.equal(b.rules[0].enabled, false); assert.equal(b.rules[0].createdBy, 'Ana'); assert.equal(b.rules[0].updatedBy, 'Ben');
+  assert.equal(JSON.parse(ctx.getFieldPool()).rules[0].id, 'VR-001');
+  const t = JSON.parse(ctx.testValidationRule(JSON.stringify(r)));
+  assert.equal(t.flagged.length, 1); assert.equal(t.flagged[0].a, '1');
+  assert.equal(JSON.parse(ctx.deleteValidationRule('VR-001', 'Ana')).rules.length, 0);
 });

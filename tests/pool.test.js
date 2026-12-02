@@ -73,19 +73,48 @@ test('catalog lists each field with how often it was shown, blanks, zeros, range
   assert.equal(P.catalog(db.values, db.panel, db.members)[0].key.charAt(0), '@', 'roster pseudo-fields come first');
 });
 
-test('crosstab counts value pairs per household, per member, and household × member', () => {
+const rule = (over = {}) => Object.assign({ id: 'VR-001', field: { scope: 'household', code: 'radio' }, when: { scope: 'household', code: 'own_radio', values: ['Yes'], match: ['Yes', '1'] },
+  check: 'empty-or-zero', severity: 'review', message: 'Radio is 0 although owned.' }, over);
+
+test('validateRule explains what is missing or inconsistent', () => {
+  assert.deepEqual(P.validateRule(rule()), []);
+  assert.match(P.validateRule(rule({ field: null })).join(' '), /field to flag/);
+  assert.match(P.validateRule(rule({ when: { scope: 'household', code: 'own_radio', values: [], match: [] } })).join(' '), /Tick at least one value/);
+  assert.match(P.validateRule(rule({ when: { scope: 'member', code: 'sickind', values: ['1'], match: ['1'] } })).join(' '), /household field cannot depend on a member field/);
+  assert.match(P.validateRule(rule({ minAge: 15 })).join(' '), /age range needs a member field/);
+  assert.match(P.validateRule(rule({ check: 'odd' })).join(' '), /blank, 0, or blank or 0/);
+  assert.equal(P.describeRule(rule()), 'Flag radio (household) when it is blank or 0 and own_radio is Yes.');
+  assert.ok(P.isZero('0') && P.isZero('0.00') && P.isZero('₱ 0') && P.isZero('1,000') === false && P.isZero('') === false);
+});
+
+test('testRule flags only where the field is shown, the condition matches (code or label) and the age fits', () => {
   const db = stored([cap(), second(), third()]);
-  const x = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'household:own_radio', groupA: 'zero' });
-  assert.equal(x.unit, 'household'); assert.equal(x.pairs, 3);
-  assert.equal(x.counts['0\u0001Yes'], 1); assert.equal(x.counts['> 0\u0001Yes'], 1); assert.equal(x.counts['0\u0001(not shown)'], 1);
-  assert.equal(x.examples['0\u0001Yes'][0].hhid, '0123456789012');
-  const only = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'household:own_radio', env: 'Preprod load test' });
-  assert.equal(only.pairs, 1); assert.equal(only.counts['0\u0001(not shown)'], 1);
-  const m = P.crosstab(db.values, db.members, db.captures, { a: '@age', b: 'member:sickind', groupA: 'range' });
-  assert.equal(m.unit, 'member');
-  assert.equal(m.counts['30–59\u00012'], 1); assert.equal(m.counts['10–14\u00011'], 1);
-  assert.equal(m.examples['10–14\u00011'][0].member, 2); assert.equal(m.examples['10–14\u00011'][0].age, '12');
-  const hm = P.crosstab(db.values, db.members, db.captures, { a: 'household:radio', b: 'member:sickind' });
-  assert.equal(hm.unit, 'member');
-  assert.equal(hm.counts['0\u00012'], 1); assert.equal(hm.counts['0\u00011'], 1); assert.equal(hm.counts['2\u00011'], 1);
+  // cap(): radio 0, own_radio Yes → flagged; second(): radio 2 → not; third(): no own_radio shown → condition unknown, not flagged.
+  const t = P.testRule(rule(), db.values, db.members, db.captures);
+  assert.equal(t.checked, 3); assert.equal(t.conditionMet, 2); assert.equal(t.flagged.length, 1);
+  assert.equal(t.flagged[0].hhid, '0123456789012'); assert.equal(t.flagged[0].a, 'Yes'); assert.equal(t.flagged[0].b, '0');
+  // No condition: every household where radio is shown and 0.
+  assert.equal(P.testRule(rule({ when: null }), db.values, db.members, db.captures).flagged.length, 2);
+  // Member rule with a household condition and an age range: sickind = 1 for members aged 10–14 when the household's radio is 0.
+  const m = P.testRule(rule({ field: { scope: 'member', code: 'sickind' }, when: { scope: 'household', code: 'radio', values: ['0'], match: ['0'] }, check: 'empty-or-zero', minAge: 10, maxAge: 14 }), db.values, db.members, db.captures);
+  assert.equal(m.checked, 1); assert.equal(m.flagged.length, 0);
+  const blank = P.testRule(rule({ field: { scope: 'member', code: 'jobind_specify' }, when: null, check: 'empty' }), db.values, db.members, db.captures);
+  assert.equal(blank.flagged.length, 1); assert.equal(blank.flagged[0].member, 2); assert.equal(blank.flagged[0].age, 12);
+  assert.throws(() => P.testRule(rule({ check: '' }), db.values, db.members, db.captures), /blank, 0/);
+});
+
+test('toAssistantRule writes the SWDI CMS Assistant v2.9 rule format', () => {
+  assert.deepEqual(P.toAssistantRule(rule()), { id: 'VR-001', name: 'radio when own_radio is Yes', fieldCode: 'radio', scope: 'household', severity: 'review',
+    message: 'Radio is 0 although owned.', type: 'conditional', expect: { op: 'nonzero' },
+    when: { match: 'all', conditions: [{ fieldCode: 'own_radio', scope: 'household', op: 'in', values: ['Yes', '1'] }] }, source: 'SWDI Scoring Test Runner field pool' });
+  assert.deepEqual(P.toAssistantRule(rule({ check: 'zero' })).expect, { op: 'nonzero', allowBlank: true });
+  assert.deepEqual(P.toAssistantRule(rule({ when: { scope: 'household', code: 'own_radio', values: ['Yes'], match: ['Own house;', '1', 'Own house'] } })).when.conditions[0].values, ['Own house', '1']);
+  assert.deepEqual(P.toAssistantRule(rule({ check: 'empty' })).expect, { op: 'not-blank' });
+  const old = P.toAssistantRule(rule({ field: { scope: 'member', code: 'orgmem' }, when: null, check: 'empty', minAge: 15, maxAge: '' }));
+  assert.equal(old.type, 'empty', 'an unconditional blank check uses the type older Assistant versions understand');
+  assert.equal(old.name, 'orgmem not blank check');
+  assert.equal(old.minAge, 15); assert.equal('maxAge' in old, false); assert.equal('when' in old, false);
+  const file = JSON.parse(P.toRuleFile([rule()], '2026-12-02T00:00:00.000Z'));
+  assert.equal(file.format, 'swdi-validation-rules'); assert.equal(file.version, 1); assert.equal(file.count, 1);
+  assert.equal(file.rules[0].type, 'conditional');
 });

@@ -234,7 +234,7 @@ function call(fn, args, ok, fail) {
   } else demoCall(fn, args, ok, fail);
 }
 function demoCall(fn, args, ok, fail) {
-  if (fn === 'saveCapture' || fn === 'getFieldPool' || fn === 'getFieldCrosstab') { demoPool(fn, args, ok); return; }
+  if (fn === 'saveCapture' || fn === 'getFieldPool' || fn === 'saveValidationRule' || fn === 'deleteValidationRule' || fn === 'testValidationRule') { demoPool(fn, args, ok); return; }
   var db = load('db') || { runs: [], roster: [], entries: [], scores: [] };
   if (fn === 'getPlanningHistory') { ok(JSON.stringify(planningRecords_(db.runs, db.scores, db.roster, db.entries, SWDICoverage.variables))); return; }
   if (fn === 'getRun') { var id = args[0], f = function (r) { return r['Run ID'] === id; }; ok(JSON.stringify({ roster: db.roster.filter(f), entries: db.entries.filter(f), scores: db.scores.filter(f) })); return; }
@@ -1511,7 +1511,7 @@ function poolStatus(cap, inPool) {
     (p.newFields ? ', ' + p.newFields + ' field(s) not seen before' : '') + (p.replaced ? ' (replaced the earlier capture of this assessment)' : '') + '.' + (inPool ? '' : ' <a href="#" id="toPool">Open the field pool</a>') + '</div>';
 }
 function demoPool(fn, args, ok) {
-  var P = load('pool') || { captures: [], members: [], values: [], panel: [] };
+  var P = load('pool') || { captures: [], members: [], values: [], panel: [] }; P.rules = P.rules || [];
   if (fn === 'saveCapture') {
     var p = JSON.parse(args[0]), c = p.capture, old = P.captures.filter(function (r) { return r['Assessment key'] === c['Assessment key']; })[0];
     var id = old ? old['Capture ID'] : 'CAP-' + today().replace(/-/g, '') + '-' + ('00' + (P.captures.length + 1)).slice(-3), now = localStamp(new Date());
@@ -1530,15 +1530,42 @@ function demoPool(fn, args, ok) {
   }
   if (fn === 'getFieldPool') {
     ok(JSON.stringify({ captures: P.captures.map(function (r) { return { id: r['Capture ID'], hhid: r['Household ID'], env: r.Environment, period: r.Period, status: r['Assessment status'], capturedAt: r['Captured at'], storedAt: r['Stored at'], storedBy: r['Stored by'], members: r.Members, answers: r.Answers, notRead: r['Not read'] }; }).reverse(),
-      catalog: SWDIPool.catalog(P.values, P.panel, P.members) })); return;
+      catalog: SWDIPool.catalog(P.values, P.panel, P.members), rules: P.rules })); return;
   }
-  if (fn === 'getFieldCrosstab') { ok(JSON.stringify(SWDIPool.crosstab(P.values, P.members, P.captures, JSON.parse(args[0])))); return; }
+  if (fn === 'saveValidationRule') {
+    var r = JSON.parse(args[0]), e = SWDIPool.validateRule(r); if (e.length) throw new Error(e.join(' '));
+    var at = P.rules.map(function (x) { return x.id; }).indexOf(r.id);
+    if (!r.id || at < 0) { var n = 1; do { r.id = 'VR-' + ('00' + n).slice(-3); n++; } while (P.rules.some(function (x) { return x.id === r.id; })); }
+    r.updatedBy = tester(); if (at >= 0) { r.createdBy = P.rules[at].createdBy; P.rules[at] = r; } else { r.createdBy = tester(); P.rules.push(r); }
+    store('pool', P); ok(JSON.stringify({ id: r.id, rules: P.rules })); return;
+  }
+  if (fn === 'deleteValidationRule') { P.rules = P.rules.filter(function (x) { return x.id !== args[0]; }); store('pool', P); ok(JSON.stringify({ rules: P.rules })); return; }
+  if (fn === 'testValidationRule') { ok(JSON.stringify(SWDIPool.testRule(JSON.parse(args[0]), P.values, P.members, P.captures))); return; }
 }
-var POOL_GROUPS = [['exact', 'Exact values'], ['zero', 'Blank / 0 / more than 0'], ['range', 'Ranges']];
-function poolLabel(f) { return f.key.charAt(0) === '@' ? f.label : f.code + (f.label ? ' — ' + f.label : ''); }
-function poolDefaultGroup(f) { return !f ? 'exact' : f.distinct <= 12 || f.numeric < f.answers - f.blank ? 'exact' : f.key === '@age' || /(^|:)age$/.test(f.key) ? 'range' : 'zero'; }
+// Which SWDI indicators read a field (BRVD variable → indicator, as in the scoring engine). Shown as the 4Ps Forward code, e.g. G5 for Ownership of Assets.
+var POOL_IND = null;
+function poolIndicators(f) {
+  if (!POOL_IND) {
+    POOL_IND = {};
+    [['household', SWDICoverage.hh], ['member', SWDICoverage.member]].forEach(function (x) {
+      Object.keys(x[1]).forEach(function (L) { x[1][L].forEach(function (v) { var k = x[0] + ':' + v; (POOL_IND[k] = POOL_IND[k] || []).indexOf(L) < 0 && POOL_IND[k].push(L); }); });
+    });
+  }
+  return (POOL_IND[f.key] || []).slice().sort();
+}
+function poolIndName(L) { var d = IND.filter(function (x) { return x.code === L; })[0]; return (SWDIFPF.LETTER_TO_FPF[L] || L) + ' ' + (d ? d.name : ''); }
+// What a stored code means, from the BRVD choice lists (e.g. 1 = Yes). '' when the field has no list or the value is not a code in it.
+function poolMeaning(f, value) {
+  if (f.key.charAt(0) === '@') return '';
+  var def = FIELDS.filter(function (x) { return x.v === f.code && (x.s === 'm') === (f.scope === 'member'); })[0];
+  var list = def && (def.list ? LISTS[def.list] : def.t === 'yn' ? LISTS.yn : null);
+  if (!list) return '';
+  var parts = String(value).split(/\s*[;,]\s*/).filter(Boolean);
+  var names = parts.map(function (c) { return list[c] || ''; });
+  return names.every(Boolean) ? names.join('; ') : '';
+}
 function renderPool() {
-  var html = '<h2>Field pool</h2><p class="muted">Every capture stored from the <b>SWDI Test Capture</b> extension keeps the values the 4Ps Forward <b>Assessment Review</b> showed, field by field. Use it to see which values each field really takes and which combinations occur, then decide which validation (autoflag) rules to write. ' +
+  var html = '<h2>Field pool</h2><p class="muted">Every capture stored from the <b>SWDI Test Capture</b> extension keeps the values the 4Ps Forward <b>Assessment Review</b> showed, field by field. Use it to see which values each field really takes, and what each code means, then write validation (autoflag) rules for the SWDI CMS Assistant. ' +
     'Names, birth dates, addresses, contact details and free-text answers are kept only as <i>(filled)</i> or blank.</p>' + (S.cap && S.cap._pool ? poolStatus(S.cap, true) : '');
   if (!S.pool || (S.cap && S.cap._pool && S.cap._pool.state === 'saving')) {
     $('#main').innerHTML = html + '<div class="card muted">Loading the field pool…</div>';
@@ -1546,7 +1573,7 @@ function renderPool() {
     if (!S.poolLoading) { S.poolLoading = true; var tok = S.poolTok = (S.poolTok || 0) + 1; call('getFieldPool', [], function (j) { if (tok !== S.poolTok) return; S.poolLoading = false; S.pool = JSON.parse(j); if (S.view === 'pool') renderPool(); }, function (e) { if (tok !== S.poolTok) return; S.poolLoading = false; if (S.view === 'pool') $('#main').innerHTML = html + '<div class="card">Could not load the field pool: ' + esc(e.message || e) + '</div>'; }); }
     return;
   }
-  var P = S.pool, F = S.poolF || (S.poolF = { q: '', scope: '', notForm: false, a: '', b: '', ga: '', gb: '', env: '' });
+  var P = S.pool, F = S.poolF || (S.poolF = { q: '', scope: '', ind: '', notForm: false });
   var envs = {}, hh = {}; P.captures.forEach(function (c) { envs[c.env || 'Unspecified'] = (envs[c.env || 'Unspecified'] || 0) + 1; hh[String(c.hhid)] = 1; });
   var fieldsReal = P.catalog.filter(function (f) { return f.key.charAt(0) !== '@'; });
   html += '<div class="kpis" style="margin-bottom:14px"><div class="kpi"><b>' + P.captures.length + '</b><span class="lab">captures stored</span></div><div class="kpi"><b>' + Object.keys(hh).length + '</b><span class="lab">households</span></div>' +
@@ -1555,31 +1582,27 @@ function renderPool() {
     $('#main').innerHTML = html + '<div class="card"><h3>No captures yet</h3><ol class="small"><li>Open a household in 4Ps Forward → SWDI Assessment → <b>Assessment Review</b>.</li><li>Click the <b>SWDI Test Capture</b> icon, keep <b>Include roster and answers</b> ticked, and click <b>Capture this assessment</b>.</li><li>Click <b>Store in field pool</b>. (<b>Send to Test Runner</b> stores it too.)</li></ol></div>';
     return;
   }
-  // Compare two fields
   var byKey = {}; P.catalog.forEach(function (f) { byKey[f.key] = f; });
-  var opt = function (sel) { return '<option value="">— choose a field —</option>' + P.catalog.map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === sel ? ' selected' : '') + '>' + (f.scope === 'member' ? '[member] ' : '[household] ') + esc(poolLabel(f)).slice(0, 110) + '</option>'; }).join(''); };
-  var gopt = function (sel) { return POOL_GROUPS.map(function (g) { return '<option value="' + g[0] + '"' + (g[0] === sel ? ' selected' : '') + '>' + g[1] + '</option>'; }).join(''); };
-  html += '<div class="card" id="poolCmp"><h3>Compare two fields</h3><p class="small muted">Shows how often each pair of values occurs. Example: pick an asset quantity as field A and the matching ownership answer as field B; the cell <i>0 × Yes</i> counts the households a rule should flag. A household field compared with a member field is counted once per member. <i>(not shown)</i> means the Review panel did not show the field.</p>' +
-    '<div class="row" style="align-items:flex-end"><label class="field" style="flex:1;min-width:260px">Field A (rows)<select id="pA">' + opt(F.a) + '</select></label><label class="field">Group A<select id="pGA">' + gopt(F.ga || poolDefaultGroup(byKey[F.a])) + '</select></label></div>' +
-    '<div class="row" style="align-items:flex-end;margin-top:8px"><label class="field" style="flex:1;min-width:260px">Field B (columns)<select id="pB">' + opt(F.b) + '</select></label><label class="field">Group B<select id="pGB">' + gopt(F.gb || poolDefaultGroup(byKey[F.b])) + '</select></label></div>' +
-    '<div class="row" style="margin-top:8px"><label class="field">Test instance<select id="pEnv"><option value="">All</option>' + Object.keys(envs).sort().map(function (e) { return '<option' + (e === F.env ? ' selected' : '') + '>' + esc(e) + '</option>'; }).join('') + '</select></label>' +
-    '<button class="btn pri" id="pGo" style="align-self:flex-end">Compare</button><button class="btn sm" id="pSwap" style="align-self:flex-end">Swap A and B</button></div><div id="pOut" style="margin-top:12px">' + (S.poolX ? poolXHtml(S.poolX, byKey) : '') + '</div></div>';
+  html += ruleCardHtml(P, byKey);
   // Field catalog
   var q = F.q.toLowerCase(), list = P.catalog.filter(function (f) {
     if (F.scope && f.scope !== F.scope) return false;
     if (F.notForm && f.form !== 'No') return false;
+    if (F.ind && (F.ind === '-' ? poolIndicators(f).length || f.key.charAt(0) === '@' : poolIndicators(f).indexOf(F.ind) < 0)) return false;
     return !q || (f.code + ' ' + f.label + ' ' + f.section).toLowerCase().indexOf(q) >= 0;
   });
   html += '<div class="card"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Fields in the Review panel</h3><span><button class="btn sm" id="pCsv">Download CSV</button> <button class="btn sm" id="pReload">Refresh</button></span></div>' +
     '<div class="row" style="margin:10px 0"><input id="pQ" type="search" placeholder="Search code, label or section" value="' + esc(F.q) + '" style="flex:1;min-width:200px;border:1px solid var(--line);border-radius:7px;padding:6px 8px">' +
     '<select id="pScope" style="border:1px solid var(--line);border-radius:7px;padding:6px"><option value="">Household and member</option><option value="household"' + (F.scope === 'household' ? ' selected' : '') + '>Household only</option><option value="member"' + (F.scope === 'member' ? ' selected' : '') + '>Member only</option></select>' +
+    '<select id="pInd" style="border:1px solid var(--line);border-radius:7px;padding:6px"><option value="">All indicators</option>' + IND.map(function (d) { return '<option value="' + d.code + '"' + (F.ind === d.code ? ' selected' : '') + '>' + esc(poolIndName(d.code)) + '</option>'; }).join('') + '<option value="-"' + (F.ind === '-' ? ' selected' : '') + '>Not read by any indicator</option></select>' +
     '<label class="small"><input type="checkbox" id="pNotForm"' + (F.notForm ? ' checked' : '') + '> Not in the BRVD form only</label><span class="small muted">' + list.length + ' field(s)</span></div>' +
-    '<div style="overflow-x:auto"><table><tr><th>Field</th><th>Section</th><th class="num">Captures</th><th class="num">Blank</th><th class="num">Zero</th><th>Min – max</th><th>Values shown (count)</th><th></th></tr>' +
+    '<div style="overflow-x:auto"><table><tr><th>Field</th><th>Indicator</th><th>Section</th><th class="num">Captures</th><th class="num">Blank</th><th class="num">Zero</th><th>Min – max</th><th>Values shown (count)</th></tr>' +
     list.map(function (f) {
       return '<tr><td><b>' + esc(f.code) + '</b> <span class="pill">' + (f.scope === 'member' ? 'member' : 'household') + '</span>' + (f.form === 'No' ? ' <span class="pill v-STATA" title="Not one of the BRVD form fields the scoring engine reads">not in form</span>' : '') +
-        '<div class="small muted">' + esc(f.label) + '</div>' + (f.notes ? '<div class="small"><b>Notes:</b> ' + esc(f.notes) + '</div>' : '') + '</td><td class="small">' + esc(f.section) + '</td><td class="num">' + f.captures + '</td><td class="num">' + f.blank + '</td><td class="num">' + f.zero + '</td>' +
-        '<td class="small">' + (f.min === null ? '—' : esc(fmt(f.min)) + ' – ' + esc(fmt(f.max))) + '</td><td class="small">' + f.top.slice(0, 8).map(function (t) { return '<span class="pill" style="margin:1px">' + esc(String(t[0]).slice(0, 40)) + ' ×' + t[1] + '</span>'; }).join(' ') +
-        (f.distinct > 8 ? ' <span class="muted">+' + (f.distinct - 8) + ' more</span>' : '') + '</td><td style="white-space:nowrap"><button class="btn sm" data-pa="' + esc(f.key) + '">A</button> <button class="btn sm" data-pb="' + esc(f.key) + '">B</button></td></tr>';
+        (poolForm(f) ? ' <span class="pill v-CHECK" title="Compared with the BRVD choice list">' + POOL_FORM_TXT[poolForm(f)] + '</span>' : '') +
+        '<div class="small muted">' + esc(f.label) + '</div>' + (f.key.charAt(0) === '@' ? '' : '<button class="btn sm" style="margin-top:4px" data-rnew="' + esc(f.key) + '" title="Start a validation rule that flags this field">New rule</button>') + (f.notes ? '<div class="small"><b>Notes:</b> ' + esc(f.notes) + '</div>' : '') + '</td><td class="small">' + (poolIndicators(f).map(function (L) { return '<div title="Indicator ' + L + '" style="white-space:nowrap">' + esc(poolIndName(L)) + '</div>'; }).join('') || '<span class="muted">—</span>') + '</td><td class="small">' + esc(f.section) + '</td><td class="num">' + f.captures + '</td><td class="num">' + f.blank + '</td><td class="num">' + f.zero + '</td>' +
+        '<td class="small">' + (f.min === null ? '—' : esc(fmt(f.min)) + ' – ' + esc(fmt(f.max))) + '</td><td class="small">' + f.top.slice(0, 10).map(function (t) { var m = poolMeaning(f, t[0]); return '<span class="pill" style="margin:1px;white-space:normal"' + (m ? ' title="' + esc(t[0] + ' = ' + m) + '"' : '') + '>' + esc(String(t[0]).slice(0, 40)) + (m ? ' = ' + esc(m.slice(0, 40)) : '') + ' ×' + t[1] + '</span>'; }).join(' ') +
+        (f.distinct > 10 ? ' <span class="muted">+' + (f.distinct - 10) + ' more</span>' : '') + '</td></tr>';
     }).join('') + '</table></div><p class="small muted">Panel field labels and sections are also in the sheet\'s <b>Panel Fields</b> tab; its <b>Notes</b> column is yours for mapping notes and rule ideas. Every value is in <b>Capture Values</b> (Member # 0 = household).</p></div>';
   // Stored captures
   html += '<div class="card"><h3>Stored captures</h3><div style="overflow-x:auto"><table><tr><th>Capture</th><th>Household ID</th><th>Test instance</th><th>Period · status</th><th class="num">Members</th><th class="num">Answers</th><th>Captured</th><th>Stored by</th></tr>' +
@@ -1590,51 +1613,168 @@ function renderPool() {
   $('#pQ').oninput = function () { F.q = this.value; var pos = this.selectionStart; redraw(); var i = $('#pQ'); i.focus(); try { i.setSelectionRange(pos, pos); } catch (e) {} };
   $('#pScope').onchange = function () { F.scope = this.value; redraw(); };
   $('#pNotForm').onchange = function () { F.notForm = this.checked; redraw(); };
-  $('#pReload').onclick = function () { S.pool = null; S.poolX = null; renderPool(); };
-  $('#pA').onchange = function () { F.a = this.value; F.ga = ''; redraw(); };
-  $('#pB').onchange = function () { F.b = this.value; F.gb = ''; redraw(); };
-  $('#pGA').onchange = function () { F.ga = this.value; };
-  $('#pGB').onchange = function () { F.gb = this.value; };
-  $('#pEnv').onchange = function () { F.env = this.value; };
-  $('#pSwap').onclick = function () { var t = F.a; F.a = F.b; F.b = t; t = F.ga; F.ga = F.gb; F.gb = t; redraw(); };
-  $$('[data-pa]').forEach(function (b) { b.onclick = function () { F.a = b.dataset.pa; F.ga = ''; renderPool(); $('#poolCmp').scrollIntoView(); }; });
-  $$('[data-pb]').forEach(function (b) { b.onclick = function () { F.b = b.dataset.pb; F.gb = ''; renderPool(); $('#poolCmp').scrollIntoView(); }; });
-  $('#pGo').onclick = function () {
-    if (!F.a || !F.b) { $('#pOut').innerHTML = '<span class="small">Choose field A and field B.</span>'; return; }
-    var o = { a: F.a, b: F.b, groupA: $('#pGA').value, groupB: $('#pGB').value, env: F.env };
-    $('#pOut').innerHTML = '<span class="small muted">Counting…</span>';
-    call('getFieldCrosstab', [JSON.stringify(o)], function (j) { S.poolX = JSON.parse(j); S.poolX.sel = null; if (S.view === 'pool') $('#pOut').innerHTML = poolXHtml(S.poolX, byKey); bindPoolX(byKey); });
-  };
-  bindPoolX(byKey);
+  $('#pInd').onchange = function () { F.ind = this.value; redraw(); };
+  $('#pReload').onclick = function () { S.pool = null; renderPool(); };
+  bindRuleCard(P, byKey, redraw);
+  $$('[data-rnew]').forEach(function (b) { b.onclick = function () { S.ruleEdit = editRule(null); S.ruleEdit.b = b.dataset.rnew; S.ruleTest = null; renderPool(); $('#ruleCard').scrollIntoView(); }; });
   $('#pCsv').onclick = function () {
     var cell = function (v) { v = String(v === null || v === undefined ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var lines = [['Key', 'Scope', 'Code', 'Label', 'Section', 'In BRVD form', 'Captures', 'Answers', 'Blank', 'Zero', 'Min', 'Max', 'Distinct values', 'Values (count)', 'Notes'].join(',')].concat(P.catalog.map(function (f) {
-      return [f.key, f.scope, f.code, f.label, f.section, f.form, f.captures, f.answers, f.blank, f.zero, f.min, f.max, f.distinct, f.top.map(function (t) { return t[0] + ' (' + t[1] + ')'; }).join('; '), f.notes].map(cell).join(',');
+    var lines = [['Key', 'Scope', 'Code', 'Label', 'Indicator', 'Section', 'In BRVD form', 'Panel shows', 'Captures', 'Answers', 'Blank', 'Zero', 'Min', 'Max', 'Distinct values', 'Values (count)', 'Notes'].join(',')].concat(P.catalog.map(function (f) {
+      return [f.key, f.scope, f.code, f.label, poolIndicators(f).map(poolIndName).join('; '), f.section, f.form, POOL_FORM_TXT[poolForm(f)] || '', f.captures, f.answers, f.blank, f.zero, f.min, f.max, f.distinct, f.top.map(function (t) { var m = poolMeaning(f, t[0]); return t[0] + (m ? ' = ' + m : '') + ' (' + t[1] + ')'; }).join('; '), f.notes].map(cell).join(',');
     }));
     var url = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' })), a = document.createElement('a');
     a.href = url; a.download = 'SWDI field pool ' + today() + '.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
   };
 }
-function poolXHtml(X, byKey) {
-  var fa = byKey[X.a] || { label: X.a, code: X.a, key: X.a }, fb = byKey[X.b] || { label: X.b, code: X.b, key: X.b };
-  if (!X.pairs) return '<p class="small">No stored capture shows either field' + (S.poolF.env ? ' in ' + esc(S.poolF.env) : '') + '.</p>';
-  var cols = X.cols.slice(0, 30), rows = X.rows.slice(0, 40);
-  var h = '<p class="small"><b>' + X.pairs + '</b> ' + (X.unit === 'household' ? 'household(s)' : 'member(s)') + ' from ' + X.captures + ' capture(s). Rows: <b>' + esc(poolLabel(fa)) + '</b>. Columns: <b>' + esc(poolLabel(fb)) + '</b>. Click a count to see the households.</p>' +
-    '<div style="overflow-x:auto"><table class="rep"><tr><th>A \\ B</th>' + cols.map(function (c) { return '<th class="num">' + esc(c) + '</th>'; }).join('') + '<th class="num">Total</th></tr>' +
-    rows.map(function (r) {
-      var tot = 0;
-      return '<tr><th>' + esc(r) + '</th>' + cols.map(function (c) { var n = X.counts[r + '\u0001' + c] || 0; tot += n; var on = X.sel === r + '\u0001' + c;
-        return '<td class="num"' + (on ? ' style="background:#e8eef6"' : '') + '>' + (n ? '<a href="#" data-px="' + esc(r + '\u0001' + c) + '">' + n + '</a>' : '<span class="muted">·</span>') + '</td>'; }).join('') + '<td class="num"><b>' + tot + '</b></td></tr>';
-    }).join('') + '</table></div>' + (X.cols.length > 30 || X.rows.length > 40 ? '<p class="small muted">Only the first 40 rows and 30 columns are shown; group the values to see all of them.</p>' : '');
-  if (X.sel && X.examples[X.sel]) {
-    var parts = X.sel.split('\u0001');
-    h += '<div style="margin-top:10px"><h4>A = ' + esc(parts[0]) + ', B = ' + esc(parts[1]) + ' (' + X.counts[X.sel] + ')' + (X.counts[X.sel] > X.examples[X.sel].length ? ' — first ' + X.examples[X.sel].length : '') + '</h4><table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (X.unit === 'member' ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + '<th>A value</th><th>B value</th><th>Capture</th></tr>' +
-      X.examples[X.sel].map(function (e) { return '<tr><td>' + esc(e.hhid) + '</td><td>' + esc(e.env) + '</td><td class="small">' + esc(e.period) + '</td>' + (X.unit === 'member' ? '<td class="num">' + esc(e.member) + '</td><td class="num">' + esc(e.age) + '</td>' : '') + '<td>' + esc(e.a) + '</td><td>' + esc(e.b) + '</td><td class="small">' + esc(e.capture) + '</td></tr>'; }).join('') + '</table></div>';
+
+// ---------- validation rules (Field pool) ----------
+// The BRVD form definition of a pool field, and its choice list (codes → labels), if any.
+function poolDef(f) { return f && f.key.charAt(0) !== '@' ? FIELDS.filter(function (x) { return x.v === f.code && (x.s === 'm') === (f.scope === 'member'); })[0] || null : null; }
+function poolList(f) { var d = poolDef(f); return d ? (d.list ? LISTS[d.list] : d.t === 'yn' ? LISTS.yn : null) : null; }
+// Does the Review panel show this field's choices as codes (1, 2) or as labels (Yes, No)? Judged from the stored values.
+function poolForm(f) {
+  var list = poolList(f); if (!list) return '';
+  var labels = {}; Object.keys(list).forEach(function (k) { labels[String(list[k]).toLowerCase()] = 1; });
+  var vals = f.top.map(function (t) { return String(t[0]); }).filter(function (v) { return v !== '(blank)' && v !== SWDIPool.FILLED; });
+  if (!vals.length) return '';
+  var codes = vals.every(function (v) { return v.split(/\s*[;,]\s*/).every(function (c) { return list[c] !== undefined; }); });
+  var labs = vals.every(function (v) { return labels[v.toLowerCase()]; });
+  return codes ? 'codes' : labs ? 'labels' : vals.some(function (v) { return list[v] !== undefined || labels[v.toLowerCase()]; }) ? 'mixed' : 'other';
+}
+var POOL_FORM_TXT = { codes: 'shows codes', labels: 'shows labels', mixed: 'codes and labels', other: 'values not in the choice list' };
+// Every token a ticked value should match: the value itself, and its code or label from the choice list, so a rule works whichever the page shows.
+function ruleMatch(f, chosen) {
+  var list = poolList(f) || {}, out = [];
+  var add = function (v) { v = String(v); if (out.indexOf(v) < 0) out.push(v); };
+  chosen.forEach(function (v) {
+    add(v);
+    if (list[v] !== undefined) add(list[v]);
+    else Object.keys(list).forEach(function (k) { if (String(list[k]).toLowerCase() === String(v).toLowerCase()) add(k); });
+  });
+  return out;
+}
+function ruleFromEdit(E, byKey) {
+  var b = byKey[E.b], a = E.a ? byKey[E.a] : null;
+  var chosen = Object.keys(E.chosen).filter(function (v) { return E.chosen[v]; });
+  return { id: E.id || '', enabled: E.enabled !== false, field: b ? { scope: b.scope, code: b.code } : null,
+    when: a ? { scope: a.scope, code: a.code, values: chosen, match: ruleMatch(a, chosen) } : null,
+    check: E.check, minAge: E.minAge, maxAge: E.maxAge, severity: E.severity, message: E.message };
+}
+function ruleSuggestMessage(r, byKey) {
+  if (!r.field) return '';
+  var bf = byKey[(r.field.scope) + ':' + r.field.code], what = SWDIPool.CHECKS[r.check] || 'is blank';
+  var s = (bf && bf.label ? bf.label + ' (' + r.field.code + ')' : r.field.code) + ' ' + what;
+  if (r.when) { var af = byKey[r.when.scope + ':' + r.when.code]; s += ' although ' + (af && af.label ? af.label + ' (' + r.when.code + ')' : r.when.code) + ' is ' + r.when.values.map(function (v) { var m = af ? poolMeaning(af, v) : ''; return m && m !== v ? v + ' (' + m.replace(/[;.]+$/, '') + ')' : v; }).join(', '); }
+  return s + '. Please verify and complete the answer.';
+}
+function editRule(r) {
+  if (!r) return { id: '', b: '', a: '', chosen: {}, extra: [], check: 'empty-or-zero', minAge: '', maxAge: '', severity: 'review', message: '', enabled: true };
+  var E = { id: r.id, b: r.field.scope + ':' + r.field.code, a: r.when ? r.when.scope + ':' + r.when.code : '', chosen: {}, extra: [], check: r.check,
+    minAge: r.minAge === undefined || r.minAge === null ? '' : r.minAge, maxAge: r.maxAge === undefined || r.maxAge === null ? '' : r.maxAge, severity: r.severity, message: r.message, enabled: r.enabled !== false };
+  if (r.when) r.when.values.forEach(function (v) { E.chosen[v] = true; E.extra.push(v); });
+  return E;
+}
+function ruleCardHtml(P, byKey) {
+  var rules = P.rules || [], E = S.ruleEdit, h = '<div class="card" id="ruleCard"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Validation rules</h3><span>' +
+    '<button class="btn sm pri" id="rNew">New rule</button> <button class="btn sm" id="rExport"' + (rules.some(function (r) { return r.enabled; }) ? '' : ' disabled') + '>Export rules file for SWDI Assistant</button></span></div>' +
+    '<p class="small muted">A rule flags a field for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0 and A is 1, 2, 3, 6, 7 or 9</i>. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
+  if (rules.length) h += '<table><tr><th>Rule</th><th>What it flags</th><th>Severity</th><th class="num">On</th><th></th></tr>' + rules.map(function (r) {
+    return '<tr><td style="white-space:nowrap"><b>' + esc(r.id) + '</b><div class="small muted">' + esc(r.updatedBy || r.createdBy || '') + '</div></td><td>' + esc(SWDIPool.describeRule(r)) + '<div class="small muted">' + esc(r.message) + '</div></td><td><span class="pill">' + esc(r.severity) + '</span></td>' +
+      '<td class="num"><input type="checkbox" data-ron="' + esc(r.id) + '"' + (r.enabled ? ' checked' : '') + ' title="Include in the export"></td><td style="white-space:nowrap"><button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button> <button class="btn sm danger" data-rdel="' + esc(r.id) + '">Delete</button></td></tr>';
+  }).join('') + '</table>';
+  else if (!E) h += '<p class="small">No rules yet. Click <b>New rule</b>, or <b>New rule</b> next to a field below.</p>';
+  if (S.ruleExport) {
+    h += '<div style="margin-top:12px"><h4>Rules file for the SWDI CMS Assistant</h4><p class="small muted">' + S.ruleExport.n + ' enabled rule(s). Download the .json file, then either import it in the Assistant (<b>Configuration → Import rules file</b>), or, to build the rules into a release for every reviewer, replace <code>extension/builtin-rules.json</code> in the Assistant code with it. ' +
+      (S.ruleExport.newType ? '<b>Rules with <code>"type": "conditional"</code> need Assistant v2.9.0 or later</b>; rules with <code>"type": "empty"</code> work in every version.' : 'All of them use the <code>"empty"</code> type, which every Assistant version understands.') +
+      '</p><textarea id="rJson" readonly rows="10" style="width:100%;font-family:monospace;font-size:12px">' + esc(S.ruleExport.json) + '</textarea><div class="row" style="margin-top:6px"><button class="btn sm pri" id="rCopy">Copy</button><button class="btn sm" id="rDown">Download .json</button><button class="btn sm" id="rClose">Close</button></div></div>';
   }
+  if (E) h += ruleEditorHtml(E, P, byKey);
+  return h + '</div>';
+}
+function ruleEditorHtml(E, P, byKey) {
+  var fields = P.catalog.filter(function (f) { return f.key.charAt(0) !== '@'; }), b = byKey[E.b], a = E.a ? byKey[E.a] : null;
+  var opt = function (sel, filter, none) { return '<option value="">' + none + '</option>' + fields.filter(filter || function () { return true; }).map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === sel ? ' selected' : '') + '>' + (f.scope === 'member' ? '[member] ' : '[household] ') + esc(f.code + (f.label ? ' — ' + f.label : '')).slice(0, 120) + '</option>'; }).join(''); };
+  var h = '<div class="card" style="margin:14px 0 0;background:#fafbfd"><h4>' + (E.id ? 'Edit ' + esc(E.id) : 'New rule') + '</h4>' +
+    '<label class="field">1. Flag this field (it goes to Return for Correction)<select id="rB">' + opt(E.b, null, '— choose the field to flag —') + '</select></label>';
+  if (b) h += '<div class="small muted" style="margin:2px 0 8px">' + esc(b.section) + (poolIndicators(b).length ? ' · ' + esc(poolIndicators(b).map(poolIndName).join('; ')) : '') + ' · shown in ' + b.captures + ' capture(s), blank ' + b.blank + ', zero ' + b.zero + '</div>';
+  h += '<div class="row" style="margin-top:8px"><span class="small">2. It is wrong when it</span>' + ['empty', 'zero', 'empty-or-zero'].map(function (c) { return '<label class="small"><input type="radio" name="rCheck" value="' + c + '"' + (E.check === c ? ' checked' : '') + '> ' + SWDIPool.CHECKS[c] + '</label>'; }).join(' ') + '</div>' +
+    '<label class="field" style="margin-top:10px">3. Only when this field has one of the ticked values (optional)<select id="rA">' + opt(E.a, function (f) { return f.key !== E.b && !(b && b.scope === 'household' && f.scope === 'member'); }, '— always (no condition) —') + '</select></label>';
+  if (a) {
+    var list = poolList(a) || {}, form = poolForm(a), seen = {}, rows = [];
+    a.top.forEach(function (t) { if (t[0] === '(blank)' || t[0] === SWDIPool.FILLED) return; seen[String(t[0]).toLowerCase()] = 1; rows.push({ v: String(t[0]), m: poolMeaning(a, t[0]), n: t[1] }); });
+    Object.keys(list).forEach(function (k) { if (!seen[k.toLowerCase()] && !seen[String(list[k]).toLowerCase()]) rows.push({ v: k, m: list[k], n: 0, list: true }); });
+    E.extra.forEach(function (v) { if (!rows.some(function (r) { return r.v === v; })) rows.push({ v: v, m: poolMeaning(a, v), n: 0, added: true }); });
+    h += '<div class="small" style="margin:6px 0">' + (form ? 'In the stored captures this field <b>' + esc(POOL_FORM_TXT[form]) + '</b>. ' : '') + (Object.keys(list).length ? 'Choices not seen yet come from the BRVD choice list. A ticked value also matches its code or label, so the rule works either way.' : 'This field has no choice list: tick the values seen, or add one.') + '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:4px 14px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:7px;padding:8px">' + rows.map(function (r) {
+        return '<label class="small" style="white-space:nowrap"><input type="checkbox" data-rv="' + esc(r.v) + '"' + (E.chosen[r.v] ? ' checked' : '') + '> <b>' + esc(r.v) + '</b>' + (r.m && r.m !== r.v ? ' = ' + esc(r.m) : '') +
+          (r.n ? ' <span class="muted">×' + r.n + '</span>' : r.list ? ' <span class="muted">(choice list, not seen yet)</span>' : r.added ? ' <span class="muted">(added)</span>' : '') + '</label>';
+      }).join('') + '</div><div class="row" style="margin-top:6px"><input id="rAdd" placeholder="Add a value" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;width:180px"><button class="btn sm" id="rAddBtn">Add</button>' +
+      '<button class="btn sm" id="rAll">Tick all</button><button class="btn sm" id="rNone">Clear</button></div>';
+  }
+  if (b && b.scope === 'member') h += '<div class="row" style="margin-top:10px"><span class="small">4. Members aged</span><input id="rMin" type="number" min="0" max="125" value="' + esc(E.minAge) + '" placeholder="from" style="width:80px;border:1px solid var(--line);border-radius:6px;padding:4px"><span class="small">to</span><input id="rMax" type="number" min="0" max="125" value="' + esc(E.maxAge) + '" placeholder="to" style="width:80px;border:1px solid var(--line);border-radius:6px;padding:4px"><span class="small muted">(optional; a member without a known age is never flagged)</span></div>';
+  var r = ruleFromEdit(E, byKey), errs = SWDIPool.validateRule(r);
+  h += '<div class="row" style="margin-top:10px;align-items:flex-end"><label class="field">Severity<select id="rSev">' + SWDIPool.SEVERITIES.map(function (s) { return '<option' + (s === E.severity ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label>' +
+    '<label class="field" style="flex:1;min-width:280px">Message for the reviewer (also the Return for Correction comment)<textarea id="rMsg" rows="2">' + esc(E.message) + '</textarea></label><button class="btn sm" id="rSuggest">Suggest</button></div>' +
+    (r.field && r.check ? '<p class="small" style="margin:8px 0 0"><b>Rule:</b> ' + esc(SWDIPool.describeRule(r)) + '</p>' : '') +
+    '<div class="row" style="margin-top:10px"><button class="btn" id="rTest">Test on stored captures</button><button class="btn pri" id="rSave">Save rule</button><button class="btn sm" id="rCancel">Cancel</button><span class="small" id="rMsgOut"></span></div>' +
+    '<div id="rTestOut" style="margin-top:10px">' + (S.ruleTest ? ruleTestHtml(S.ruleTest, r) : '') + '</div></div>';
   return h;
 }
-function bindPoolX(byKey) {
-  $$('[data-px]').forEach(function (a) { a.onclick = function (e) { e.preventDefault(); S.poolX.sel = a.dataset.px; $('#pOut').innerHTML = poolXHtml(S.poolX, byKey); bindPoolX(byKey); }; });
+function ruleTestHtml(T, r) {
+  var unit = r.field && r.field.scope === 'member' ? 'member(s)' : 'household(s)';
+  var h = '<p class="small"><b>' + T.flagged.length + '</b> ' + unit + ' would be flagged. Checked ' + T.checked + ' ' + unit + ' where the panel showed ' + esc(r.field.code) + (r.when ? '; the condition was met in ' + T.conditionMet : '') + '; ' + T.captures + ' capture(s) stored.</p>';
+  if (T.flagged.length) h += '<table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (r.field.scope === 'member' ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + (r.when ? '<th>' + esc(r.when.code) + '</th>' : '') + '<th>' + esc(r.field.code) + '</th><th>Capture</th></tr>' +
+    T.flagged.slice(0, 50).map(function (x) { return '<tr><td>' + esc(x.hhid) + '</td><td>' + esc(x.env) + '</td><td class="small">' + esc(x.period) + '</td>' + (r.field.scope === 'member' ? '<td class="num">' + esc(x.member) + '</td><td class="num">' + esc(x.age) + '</td>' : '') + (r.when ? '<td>' + esc(x.a) + '</td>' : '') + '<td>' + (x.b === '' ? '<span class="muted">(blank)</span>' : esc(x.b)) + '</td><td class="small">' + esc(x.capture) + '</td></tr>'; }).join('') + '</table>' +
+    (T.flagged.length > 50 ? '<p class="small muted">First 50 shown.</p>' : '');
+  return h;
+}
+function bindRuleCard(P, byKey, redraw) {
+  var E = S.ruleEdit;
+  var setRules = function (j) { var o = JSON.parse(j); P.rules = o.rules; return o; };
+  $('#rNew').onclick = function () { S.ruleEdit = editRule(null); S.ruleTest = null; redraw(); };
+  $('#rExport').onclick = function () {
+    var enabled = (P.rules || []).filter(function (r) { return r.enabled; }), on = enabled.map(SWDIPool.toAssistantRule);
+    S.ruleExport = { n: on.length, newType: on.some(function (r) { return r.type !== 'empty'; }), json: SWDIPool.toRuleFile(enabled) }; redraw();
+  };
+  if ($('#rCopy')) $('#rCopy').onclick = function () { var t = $('#rJson'); t.select(); try { navigator.clipboard.writeText(t.value).then(function () { toast('Copied'); }, function () { document.execCommand('copy'); toast('Copied'); }); } catch (e) { document.execCommand('copy'); toast('Copied'); } };
+  if ($('#rDown')) $('#rDown').onclick = function () { var url = URL.createObjectURL(new Blob([S.ruleExport.json], { type: 'application/json' })), x = document.createElement('a'); x.href = url; x.download = 'swdi-validation-rules-' + today() + '.json'; document.body.appendChild(x); x.click(); x.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000); };
+  if ($('#rClose')) $('#rClose').onclick = function () { S.ruleExport = null; redraw(); };
+  $$('[data-ron]').forEach(function (c) { c.onchange = function () {
+    var r = (P.rules || []).filter(function (x) { return x.id === c.dataset.ron; })[0]; if (!r) return;
+    r = JSON.parse(JSON.stringify(r)); r.enabled = c.checked; S.ruleExport = null;
+    call('saveValidationRule', [JSON.stringify(r), tester()], function (j) { setRules(j); redraw(); toast(r.id + (r.enabled ? ' on' : ' off')); });
+  }; });
+  $$('[data-redit]').forEach(function (b) { b.onclick = function () { S.ruleEdit = editRule((P.rules || []).filter(function (x) { return x.id === b.dataset.redit; })[0]); S.ruleTest = null; redraw(); $('#ruleCard').scrollIntoView(); }; });
+  $$('[data-rdel]').forEach(function (b) { b.onclick = function () {
+    b.outerHTML = '<button class="btn sm danger" id="rDelYes">Delete ' + esc(b.dataset.rdel) + '?</button>';
+    $('#rDelYes').onclick = function () { call('deleteValidationRule', [b.dataset.rdel, tester()], function (j) { setRules(j); if (S.ruleEdit && S.ruleEdit.id === b.dataset.rdel) S.ruleEdit = null; S.ruleExport = null; redraw(); toast('Rule deleted'); }); };
+  }; });
+  if (!E) return;
+  var later = function () { S.ruleTest = null; redraw(); };
+  $('#rB').onchange = function () { E.b = this.value; var f = byKey[E.b]; if (f && f.scope !== 'member') { E.minAge = ''; E.maxAge = ''; } if (E.a === E.b || (f && f.scope === 'household' && byKey[E.a] && byKey[E.a].scope === 'member')) { E.a = ''; E.chosen = {}; E.extra = []; } later(); };
+  $('#rA').onchange = function () { E.a = this.value; E.chosen = {}; E.extra = []; later(); };
+  $$('input[name=rCheck]').forEach(function (x) { x.onchange = function () { E.check = this.value; later(); }; });
+  $$('[data-rv]').forEach(function (x) { x.onchange = function () { E.chosen[x.dataset.rv] = x.checked; S.ruleTest = null; redraw(); }; });
+  if ($('#rAddBtn')) $('#rAddBtn').onclick = function () { var v = $('#rAdd').value.trim(); if (!v) return; if (E.extra.indexOf(v) < 0) E.extra.push(v); E.chosen[v] = true; later(); };
+  if ($('#rAll')) $('#rAll').onclick = function () { $$('[data-rv]').forEach(function (x) { E.chosen[x.dataset.rv] = true; }); later(); };
+  if ($('#rNone')) $('#rNone').onclick = function () { E.chosen = {}; later(); };
+  if ($('#rMin')) { $('#rMin').onchange = function () { E.minAge = this.value === '' ? '' : Number(this.value); later(); }; $('#rMax').onchange = function () { E.maxAge = this.value === '' ? '' : Number(this.value); later(); }; }
+  $('#rSev').onchange = function () { E.severity = this.value; };
+  $('#rMsg').oninput = function () { E.message = this.value; };
+  $('#rSuggest').onclick = function () { E.message = ruleSuggestMessage(ruleFromEdit(E, byKey), byKey); $('#rMsg').value = E.message; };
+  var problems = function (r) { var e = SWDIPool.validateRule(r); if (e.length) { $('#rMsgOut').innerHTML = '<span style="color:var(--fail)">' + esc(e.join(' ')) + '</span>'; return true; } return false; };
+  $('#rTest').onclick = function () {
+    var r = ruleFromEdit(E, byKey); if (!r.message) r.message = '(test)';
+    if (problems(r)) return;
+    $('#rTestOut').innerHTML = '<span class="small muted">Testing on the stored captures…</span>';
+    call('testValidationRule', [JSON.stringify(r)], function (j) { S.ruleTest = JSON.parse(j); $('#rTestOut').innerHTML = ruleTestHtml(S.ruleTest, r); });
+  };
+  $('#rSave').onclick = function () {
+    var r = ruleFromEdit(E, byKey); if (problems(r)) return;
+    $('#rMsgOut').textContent = 'Saving…';
+    call('saveValidationRule', [JSON.stringify(r), tester()], function (j) { var o = setRules(j); S.ruleEdit = null; S.ruleTest = null; S.ruleExport = null; redraw(); toast('Saved ' + o.id); });
+  };
+  $('#rCancel').onclick = function () { S.ruleEdit = null; S.ruleTest = null; redraw(); };
 }
 
 // ---------- reports ----------
