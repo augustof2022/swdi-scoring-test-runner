@@ -322,8 +322,8 @@
       why = 'income of all members ₱' + Math.round(inc).toLocaleString() + ' (CCT excluded, no imputed rent) ÷ 12 ÷ family size ' + fsize + ' (all captured members minus ' + ofw + ' OFW)';
     } else {
       var act = members.filter(active), under = 0;
-      var rentInput = num(hh.imprnt) || 0, monthlyRent = !is(hh.imprnt_period, 2);
-      var rent = rentInput * (monthlyRent ? 12 : 1);
+      // Imputed rent is added as entered: it is not annualized (no × 12), whatever the reporting period.
+      var rent = num(hh.imprnt) || 0;
       var wages = 0, profits = 0, other = 0;
       act.forEach(function (m) {
         var p = incomeParts(m);
@@ -333,8 +333,7 @@
       fsize = act.length;
       inc = wages + profits + other + rent;
       why = 'Annual wages ₱' + wages.toLocaleString() + ' + net profit ₱' + profits.toLocaleString() +
-        ' + other annual income ₱' + other.toLocaleString() + ' + imputed rent (₱' + rentInput.toLocaleString() +
-        (monthlyRent ? ' × 12 = ₱' + rent.toLocaleString() : ' annual') + ') = ₱' + inc.toLocaleString() +
+        ' + other annual income ₱' + other.toLocaleString() + ' + imputed rent ₱' + rent.toLocaleString() + ' (as entered, not × 12) = ₱' + inc.toLocaleString() +
         ' total annual income. 4Ps/CCT excluded' + (under ? ', under-15 earnings excluded ₱' + under.toLocaleString() : '') +
         '. ₱' + inc.toLocaleString() + ' ÷ 12 = ₱' + f2(inc / 12).toLocaleString() + ' per month ÷ ' + fsize + ' active member(s)';
     }

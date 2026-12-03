@@ -19,7 +19,7 @@ const D = {
   'C.bnd.pci_at_food_threshold': 'Boundary: PCI exactly at food threshold (should be L2)', 'C.bnd.pci_at_poverty_threshold': 'Boundary: PCI exactly at poverty threshold (should be L3)',
   'C.bnd.pci_just_below_poverty': 'Boundary: PCI just below poverty threshold', 'C.case.4ps_cct_excluded': '4Ps cash present — must be excluded from income',
   'C.case.under15_income_excluded': 'Income of member under 15 — excluded by target rule, included by Stata', 'C.case.ofw_in_family_size': 'OFW member — counted in family size by target, excluded by Stata',
-  'C.case.moved_out_or_deceased_excluded': 'Moved-out/deceased member — excluded from family size by target, counted by Stata', 'C.case.imputed_rent_included': 'Imputed rent — added to income by target (×12), ignored by Stata',
+  'C.case.moved_out_or_deceased_excluded': 'Moved-out/deceased member — excluded from family size by target, counted by Stata', 'C.case.imputed_rent_included': 'Imputed rent — added to income by target as entered (not ×12), ignored by Stata',
   'D.L1.no_sss_gsis': 'No SSS/GSIS member → L1', 'D.L2.sss_under_24m': 'SSS < 24 months → L2', 'D.L2.gsis_under_24m': 'GSIS < 24 months → L2', 'D.L3.sss_24m_plus': 'SSS ≥ 24 months → L3',
   'D.L3.gsis_24m_plus': 'GSIS ≥ 24 months → L3', 'D.bnd.23_months': 'Boundary 23 months', 'D.bnd.24_months': 'Boundary 24 months', 'D.f.mixed_member_levels': 'Family takes the HIGHEST member level (MAX)',
   'E.L1.no_access': 'Nobody has insurance/account/savings → L1', 'E.L2.one_member_access': 'One member with insurance or account, no savings → L2', 'E.L3.savings': 'At least one member with savings → L3',
