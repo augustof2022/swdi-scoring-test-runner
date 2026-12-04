@@ -471,7 +471,7 @@
     var e = earners[0] || adults[0];
     if (!e) {
       if (!A || ![1,4,5,6].includes(Number(P.hh.tenur))) return [];
-      return [0, food, pov].map(pci => [['hh', {imprnt_period: 2, imprnt: Math.ceil(pci * 12 * A)}]]);
+      return [0, food, pov].map(pci => [['hh', {imprnt: Math.ceil(pci * 12 * A)}]]);
     }
     var field = earners[0] ? 'wagcshm' : 'other_income';
     var cands = [];
@@ -493,7 +493,7 @@
     var ofwC = adults.filter(function (m) { return m.no !== e.no; })[0];
     if (ofwC && A >= 3) c('OFW member: counted in family size (target) vs excluded (Stata)', [[e.no, mk(field, amt(pov, A - 0.5, true))], [ofwC.no, { ofw: 1 }]]);
     if (K > 0) c('Moved-out/deceased member: excluded from family size (target) vs counted (Stata)', [[e.no, mk(field, amt(pov, A + 0.5 * K, true))]]);
-    if ([1, 4, 5, 6].indexOf(Number(P.hh.tenur)) >= 0) c('Imputed rent added to income (target) vs ignored (Stata)', [[e.no, mk(field, amt(pov - 500, A, false))], ['hh', { imprnt: 500 * A }]]);
+    if ([1, 4, 5, 6].indexOf(Number(P.hh.tenur)) >= 0) c('Imputed rent added to income (target) vs ignored (Stata)', [[e.no, mk(field, amt(pov - 500, A, false))], ['hh', { imprnt: 500 * 12 * A }]]);
     const options = [];
     cands.forEach(function (cd) {
       // Divide the proposed annual earnings across all workers before scoring the candidate.

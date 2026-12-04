@@ -31,11 +31,12 @@ test('Manual-entry comparison sheet: ES 0.96750 / SA 1.78845 / total 2.75595, re
   close(es / E.ES_W, 2.90279); close(sa / E.SA_W, 2.68174);
 });
 
-test('Sample 1 income: wages 24,000 + entrepreneurial 6,000 + imputed rent 5,000/month, 3 members → PCI 2,500 → Level 2', () => {
+test('Sample 1 income: wages 24,000 + entrepreneurial 6,000 + imputed rent 60,000 (not × 12), 3 members → PCI 2,500 → Level 2', () => {
   const ms = [person(1, 66, { workind: 1, jstatus: 1, entrep_income: 6000 }), person(2, 18, { workind: 1, jstatus: 2, wagcshm: 24000 }), person(3, 18, { pantawidcsh: 3600 })];
-  const r = E.score(hh(ms, { imprnt: 5000 }), { thresholds: TH });
+  const r = E.score(hh(ms, { imprnt: 60000 }), { thresholds: TH });
   assert.equal(r.indicators.C.level, 2);
   assert.match(r.indicators.C.why, /PCI ₱2,500/);
+  assert.match(r.indicators.C.why, /imputed rent ₱60,000 \(as entered, not × 12\)/);
 });
 
 test('Sample 1 literacy: the 66-year-old is excluded (coverage 5-64)', () => {
@@ -94,11 +95,11 @@ test('forms cover every variable the engine reads', () => {
     'stuntingind', 'overweightind', 'vaccine', 'sickind', 'confine', 'avail_med', 'ynotavail_med', 'birthreg', 'childlabor_yes', 'ofw'].forEach(v => assert.ok(vars.has(v), v));
 });
 
-test('annual rent and monthly other income use the selected period exactly once', () => {
+test('imputed rent is never multiplied by 12; monthly other income still is', () => {
   const members = [person(1, 30, { wagcshm: 36000, entrep_income: 12000, other_income: 1000, other_period: 1 })];
   const annual = E.scoreBoth(hh(members, { imprnt: 24000, imprnt_period: 2 }), { thresholds: TH });
-  const monthly = E.scoreBoth(hh(members, { imprnt: 2000 }), { thresholds: TH });
-  assert.equal(annual.target.indicators.C.detail, monthly.target.indicators.C.detail);
+  const monthly = E.scoreBoth(hh(members, { imprnt: 24000, imprnt_period: 1 }), { thresholds: TH });
+  assert.deepEqual(annual.target.indicators.C.detail, monthly.target.indicators.C.detail);
   assert.match(annual.target.indicators.C.why, /₱84,000 total annual income/);
   assert.match(annual.target.indicators.C.why, /PCI ₱7,000/);
   assert.match(annual.stata.indicators.C.why, /PCI ₱5,000/);
