@@ -320,7 +320,7 @@ function saveValidationRule(ruleJson, tester) {
     var ids = last >= 2 ? sh.getRange(2, 1, last - 1, 1).getValues().map(function (x) { return String(x[0]); }) : [];
     var idx = r.id ? ids.indexOf(String(r.id)) : -1, old = idx >= 0 ? sh.getRange(idx + 2, 1, 1, hdr.length).getValues()[0] : null;
     if (!r.id || idx < 0) { var n = 1; do { r.id = 'VR-' + ('00' + n).slice(-3); n++; } while (ids.indexOf(r.id) >= 0); }
-    var keep = { id: r.id, field: r.field, when: r.when || null, check: r.check, minAge: r.minAge === '' ? undefined : r.minAge, maxAge: r.maxAge === '' ? undefined : r.maxAge, severity: r.severity, message: r.message };
+    var keep = SWDIPool.storedRule(r);
     var row = { 'Rule ID': r.id, Enabled: r.enabled === false ? 'No' : 'Yes', Summary: SWDIPool.describeRule(r), Severity: r.severity, Message: r.message, 'Rule JSON': JSON.stringify(keep),
       'Created by': old ? old[hdr.indexOf('Created by')] : who, 'Created at': old ? old[hdr.indexOf('Created at')] : now, 'Updated by': who, 'Updated at': now };
     var vals = [hdr.map(function (k) { return row[k] === undefined || row[k] === null ? '' : String(row[k]); })];

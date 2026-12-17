@@ -1537,7 +1537,8 @@ function demoPool(fn, args, ok) {
       catalog: SWDIPool.catalog(P.values, P.panel, P.members), rules: P.rules })); return;
   }
   if (fn === 'saveValidationRule') {
-    var r = JSON.parse(args[0]), e = SWDIPool.validateRule(r); if (e.length) throw new Error(e.join(' '));
+    var r0 = JSON.parse(args[0]), e = SWDIPool.validateRule(r0); if (e.length) throw new Error(e.join(' '));
+    var r = Object.assign(SWDIPool.storedRule(r0), { enabled: r0.enabled !== false });
     var at = P.rules.map(function (x) { return x.id; }).indexOf(r.id);
     if (!r.id || at < 0) { var n = 1; do { r.id = 'VR-' + ('00' + n).slice(-3); n++; } while (P.rules.some(function (x) { return x.id === r.id; })); }
     r.updatedBy = tester(); if (at >= 0) { r.createdBy = P.rules[at].createdBy; P.rules[at] = r; } else { r.createdBy = tester(); P.rules.push(r); }
@@ -1620,7 +1621,7 @@ function renderPool() {
   $('#pInd').onchange = function () { F.ind = this.value; redraw(); };
   $('#pReload').onclick = function () { S.pool = null; renderPool(); };
   bindRuleCard(P, byKey, redraw);
-  $$('[data-rnew]').forEach(function (b) { b.onclick = function () { S.ruleEdit = editRule(null); S.ruleEdit.b = b.dataset.rnew; S.ruleTest = null; renderPool(); $('#ruleCard').scrollIntoView(); }; });
+  $$('[data-rnew]').forEach(function (b) { b.onclick = function () { S.ruleEdit = editRule(null); var t0 = S.ruleEdit.targets[0]; t0.key = b.dataset.rnew; t0.op = ruleDefaultOp('t', ruleKind(ruleField(t0.key, byKey))); S.ruleTest = null; renderPool(); $('#ruleCard').scrollIntoView(); }; });
   $('#pCsv').onclick = function () {
     var cell = function (v) { v = String(v === null || v === undefined ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
     var lines = [['Key', 'Scope', 'Code', 'Label', 'Indicator', 'Section', 'In BRVD form', 'Panel shows', 'Captures', 'Answers', 'Blank', 'Zero', 'Min', 'Max', 'Distinct values', 'Values (count)', 'Notes'].join(',')].concat(P.catalog.map(function (f) {
@@ -1646,9 +1647,38 @@ function poolForm(f) {
   return codes ? 'codes' : labs ? 'labels' : vals.some(function (v) { return list[v] !== undefined || labels[v.toLowerCase()]; }) ? 'mixed' : 'other';
 }
 var POOL_FORM_TXT = { codes: 'shows codes', labels: 'shows labels', mixed: 'codes and labels', other: 'values not in the choice list' };
+// A pool field from its key, also when no stored capture shows it any more.
+function ruleField(key, byKey) {
+  if (!key) return null;
+  if (byKey[key]) return byKey[key];
+  var i = key.indexOf(':');
+  return { key: key, scope: key.slice(0, i), code: key.slice(i + 1), label: '', section: '', top: [], captures: 0, answers: 0, blank: 0, zero: 0, numeric: 0, min: null, max: null };
+}
+// What kind of answer the field takes, so the editor offers the matching tests: a choice list (tick values), a number (ranges,
+// comparisons, 0) or free text (type the value). From the BRVD form, else from the stored values.
+function ruleKind(f) {
+  if (!f) return 'text';
+  if (poolList(f)) return 'list';
+  var d = poolDef(f);
+  if (d && (d.t === 'num' || d.t === 'chk')) return 'number';
+  if (d) return 'text';
+  var filled = (f.top.filter(function (t) { return t[0] === SWDIPool.FILLED; })[0] || [0, 0])[1];
+  return f.numeric > 0 && f.numeric >= f.answers - f.blank - filled ? 'number' : 'text';
+}
+var RULE_KIND_TXT = { list: 'choice list', number: 'number', text: 'text' };
+var RULE_OPS = {
+  t: { list: ['empty', 'answered', 'in', 'not-in'], number: ['empty', 'zero', 'empty-or-zero', 'nonzero', 'answered', 'between', 'not-between', 'gt', 'ge', 'lt', 'le', 'in', 'not-in'], text: ['empty', 'answered', 'in', 'not-in'] },
+  c: { list: ['in', 'not-in', 'blank', 'not-blank'], number: ['zero', 'nonzero', 'gt', 'ge', 'lt', 'le', 'between', 'not-between', 'in', 'not-in', 'blank', 'not-blank'], text: ['in', 'not-in', 'blank', 'not-blank'] }
+};
+var RULE_OP_TXT = { 'empty': 'is blank', 'answered': 'is answered (not blank)', 'zero': 'is 0', 'nonzero': 'is not 0', 'empty-or-zero': 'is blank or 0',
+  'in': 'is one of (=)', 'not-in': 'is not one of (≠)', 'between': 'is between (range)', 'not-between': 'is outside (range)',
+  'gt': '> is more than', 'ge': '≥ is at least', 'lt': '< is less than', 'le': '≤ is at most', 'blank': 'is blank', 'not-blank': 'is answered (not blank)' };
+var RULE_LIST_OP_TXT = { 'in': 'is one of (tick)', 'not-in': 'is not one of (tick)' };
+function ruleOps(role, kind, current) { var o = RULE_OPS[role][kind].slice(); if (current && o.indexOf(current) < 0) o.push(current); return o; }
+function ruleDefaultOp(role, kind) { return role === 't' ? (kind === 'number' ? 'empty-or-zero' : 'empty') : kind === 'number' ? 'zero' : 'in'; }
 // Every token a ticked value should match: the value itself, and its code or label from the choice list, so a rule works whichever the page shows.
 function ruleMatch(f, chosen) {
-  var list = poolList(f) || {}, out = [];
+  var list = (f && poolList(f)) || {}, out = [];
   var add = function (v) { v = String(v); if (out.indexOf(v) < 0) out.push(v); };
   chosen.forEach(function (v) {
     add(v);
@@ -1657,79 +1687,175 @@ function ruleMatch(f, chosen) {
   });
   return out;
 }
+
+// Editor state: targets (fields to flag) and when (a group tree), each node with a uid so the inputs find it again after a redraw.
+var RULE_UID = 0;
+function ruleUid() { return 'rn' + (++RULE_UID); }
+function ruleNode(role, key, op) { return { uid: ruleUid(), role: role, key: key || '', op: op || (role === 't' ? 'empty' : 'in'), chosen: {}, extra: [], min: '', max: '', value: '', blank: false }; }
+function ruleGroup(match, items) { return { uid: ruleUid(), g: true, match: match || 'all', items: items || [ruleNode('c')] }; }
+function editRule(r) {
+  if (!r) return { id: '', targets: [ruleNode('t', '', 'empty-or-zero')], when: null, minAge: '', maxAge: '', severity: 'review', message: '', enabled: true };
+  r = SWDIPool.normalizeRule(r);
+  var node = function (n, role) {
+    var x = ruleNode(role, n.scope + ':' + n.code, n.op), s = function (v) { return v === undefined || v === null ? '' : String(v); };
+    (n.values || []).forEach(function (v) { x.chosen[v] = true; x.extra.push(v); });
+    x.min = s(n.min); x.max = s(n.max); x.value = s(n.value); x.blank = !!n.blank;
+    return x;
+  };
+  var group = function (g) { return ruleGroup(g.match, g.items.map(function (i) { return i.items ? group(i) : node(i, 'c'); })); };
+  return { id: r.id, targets: (r.targets || []).map(function (t) { return node(t, 't'); }), when: r.when ? group(r.when) : null,
+    minAge: r.minAge === undefined || r.minAge === null ? '' : r.minAge, maxAge: r.maxAge === undefined || r.maxAge === null ? '' : r.maxAge,
+    severity: r.severity, message: r.message, enabled: r.enabled !== false };
+}
+function ruleFind(E, uid) {
+  var hit = null;
+  var walk = function (list, parent) { list.forEach(function (n, i) { if (hit) return; if (n.uid === uid) hit = { node: n, list: list, i: i, parent: parent }; else if (n.g) walk(n.items, n); }); };
+  if (E.when && E.when.uid === uid) return { node: E.when, root: true };
+  walk(E.targets, null); if (!hit && E.when) walk(E.when.items, E.when);
+  return hit;
+}
+function ruleRemove(E, uid) {
+  var h = ruleFind(E, uid); if (!h) return;
+  if (h.root) { E.when = null; return; }
+  h.list.splice(h.i, 1);
+  if (h.parent && !h.parent.items.length) ruleRemove(E, h.parent.uid);   // an emptied group goes too
+}
+function ruleOut(n, byKey) {
+  var i = n.key.indexOf(':'), o = { scope: n.key ? n.key.slice(0, i) : '', code: n.key ? n.key.slice(i + 1) : '', op: n.op };
+  if (SWDIPool.VALUE_OPS[n.op]) { o.values = Object.keys(n.chosen).filter(function (v) { return n.chosen[v]; }); o.match = ruleMatch(ruleField(n.key, byKey), o.values); }
+  if (SWDIPool.RANGE_OPS[n.op]) { o.min = n.min; o.max = n.max; }
+  if (SWDIPool.BOUND_OPS[n.op]) o.value = n.value;
+  if (n.role === 't' && n.blank) o.blank = true;
+  return o;
+}
 function ruleFromEdit(E, byKey) {
-  var b = byKey[E.b], a = E.a ? byKey[E.a] : null;
-  var chosen = Object.keys(E.chosen).filter(function (v) { return E.chosen[v]; });
-  return { id: E.id || '', enabled: E.enabled !== false, field: b ? { scope: b.scope, code: b.code } : null,
-    when: a ? { scope: a.scope, code: a.code, values: chosen, match: ruleMatch(a, chosen) } : null,
-    check: E.check, minAge: E.minAge, maxAge: E.maxAge, severity: E.severity, message: E.message };
+  var group = function (g) { return { match: g.match, items: g.items.map(function (x) { return x.g ? group(x) : ruleOut(x, byKey); }) }; };
+  return { id: E.id || '', enabled: E.enabled !== false, targets: E.targets.map(function (t) { return ruleOut(t, byKey); }), when: E.when ? group(E.when) : null,
+    minAge: E.minAge, maxAge: E.maxAge, severity: E.severity, message: E.message };
+}
+function ruleTextOpts(byKey) {
+  return { label: function (n) { var f = byKey[n.scope + ':' + n.code]; return f && f.label && f.label !== n.code ? f.label + ' (' + n.code + ')' : n.code; },
+    meaning: function (n, v) { return poolMeaning(ruleField(n.scope + ':' + n.code, byKey), v); } };
 }
 function ruleSuggestMessage(r, byKey) {
-  if (!r.field) return '';
-  var bf = byKey[(r.field.scope) + ':' + r.field.code], what = SWDIPool.CHECKS[r.check] || 'is blank';
-  var s = (bf && bf.label ? bf.label + ' (' + r.field.code + ')' : r.field.code) + ' ' + what;
-  if (r.when) { var af = byKey[r.when.scope + ':' + r.when.code]; s += ' although ' + (af && af.label ? af.label + ' (' + r.when.code + ')' : r.when.code) + ' is ' + r.when.values.map(function (v) { var m = af ? poolMeaning(af, v) : ''; return m && m !== v ? v + ' (' + m.replace(/[;.]+$/, '') + ')' : v; }).join(', '); }
+  if (!r.targets.length || !r.targets[0].code) return '';
+  var o = ruleTextOpts(byKey), scope = r.targets[0].scope;
+  var s = r.targets.filter(function (t) { return t.code; }).map(function (t) { return o.label(t) + ' ' + SWDIPool.describeNode(t, true, o); }).join('; ');
+  if (r.when) s += ' while ' + SWDIPool.describeGroup(r.when, scope, o);
   return s + '. Please verify and complete the answer.';
 }
-function editRule(r) {
-  if (!r) return { id: '', b: '', a: '', chosen: {}, extra: [], check: 'empty-or-zero', minAge: '', maxAge: '', severity: 'review', message: '', enabled: true };
-  var E = { id: r.id, b: r.field.scope + ':' + r.field.code, a: r.when ? r.when.scope + ':' + r.when.code : '', chosen: {}, extra: [], check: r.check,
-    minAge: r.minAge === undefined || r.minAge === null ? '' : r.minAge, maxAge: r.maxAge === undefined || r.maxAge === null ? '' : r.maxAge, severity: r.severity, message: r.message, enabled: r.enabled !== false };
-  if (r.when) r.when.values.forEach(function (v) { E.chosen[v] = true; E.extra.push(v); });
-  return E;
-}
+// Short description shown in the list: the meanings of codes, field codes as they are.
+function ruleSummary(r, byKey) { return SWDIPool.describeRule(r, { meaning: ruleTextOpts(byKey).meaning }); }
+
 function ruleCardHtml(P, byKey) {
   var rules = P.rules || [], E = S.ruleEdit, h = '<div class="card" id="ruleCard"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Validation rules</h3><span>' +
     '<button class="btn sm pri" id="rNew">New rule</button> <button class="btn sm" id="rExport"' + (rules.some(function (r) { return r.enabled; }) ? '' : ' disabled') + '>Export rules file for SWDI Assistant</button></span></div>' +
-    '<p class="small muted">A rule flags a field for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0 and A is 1, 2, 3, 6, 7 or 9</i>. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
+    '<p class="small muted">A rule flags one or more fields for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0, only when A is 1, 2 or 3</i>. Each field to flag has its own test (blank, 0, a range, a comparison or a list of values), and the conditions can be combined in AND / OR groups. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
   if (rules.length) h += '<table><tr><th>Rule</th><th>What it flags</th><th>Severity</th><th class="num">On</th><th></th></tr>' + rules.map(function (r) {
-    return '<tr><td style="white-space:nowrap"><b>' + esc(r.id) + '</b><div class="small muted">' + esc(r.updatedBy || r.createdBy || '') + '</div></td><td>' + esc(SWDIPool.describeRule(r)) + '<div class="small muted">' + esc(r.message) + '</div></td><td><span class="pill">' + esc(r.severity) + '</span></td>' +
+    return '<tr><td style="white-space:nowrap"><b>' + esc(r.id) + '</b><div class="small muted">' + esc(r.updatedBy || r.createdBy || '') + '</div></td><td>' + esc(ruleSummary(r, byKey)) + '<div class="small muted">' + esc(r.message) + '</div></td><td><span class="pill">' + esc(r.severity) + '</span></td>' +
       '<td class="num"><input type="checkbox" data-ron="' + esc(r.id) + '"' + (r.enabled ? ' checked' : '') + ' title="Include in the export"></td><td style="white-space:nowrap"><button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button> <button class="btn sm danger" data-rdel="' + esc(r.id) + '">Delete</button></td></tr>';
   }).join('') + '</table>';
   else if (!E) h += '<p class="small">No rules yet. Click <b>New rule</b>, or <b>New rule</b> next to a field below.</p>';
   if (S.ruleExport) {
-    h += '<div style="margin-top:12px"><h4>Rules file for the SWDI CMS Assistant</h4><p class="small muted">' + S.ruleExport.n + ' enabled rule(s). Download the .json file, then either import it in the Assistant (<b>Configuration → Import rules file</b>), or, to build the rules into a release for every reviewer, replace <code>extension/builtin-rules.json</code> in the Assistant code with it. ' +
+    h += '<div style="margin-top:12px"><h4>Rules file for the SWDI CMS Assistant</h4><p class="small muted">' + S.ruleExport.n + ' enabled rule(s), written as ' + S.ruleExport.count + ' Assistant rule(s): a rule that flags several fields, or has nested AND / OR groups, becomes one Assistant rule per field and per part. Download the .json file, then either import it in the Assistant (<b>Configuration → Import rules file</b>), or, to build the rules into a release for every reviewer, replace <code>extension/builtin-rules.json</code> in the Assistant code with it. ' +
       (S.ruleExport.newType ? '<b>Rules with <code>"type": "conditional"</code> need Assistant v2.9.0 or later</b>; rules with <code>"type": "empty"</code> work in every version.' : 'All of them use the <code>"empty"</code> type, which every Assistant version understands.') +
       '</p><textarea id="rJson" readonly rows="10" style="width:100%;font-family:monospace;font-size:12px">' + esc(S.ruleExport.json) + '</textarea><div class="row" style="margin-top:6px"><button class="btn sm pri" id="rCopy">Copy</button><button class="btn sm" id="rDown">Download .json</button><button class="btn sm" id="rClose">Close</button></div></div>';
   }
   if (E) h += ruleEditorHtml(E, P, byKey);
   return h + '</div>';
 }
+var RULE_INPUT = 'border:1px solid var(--line);border-radius:6px;padding:5px 7px';
+// The values to tick: those seen in the captures (with meanings and counts), the rest of the BRVD choice list, and any added.
+function ruleValuesHtml(n, f) {
+  var list = (f && poolList(f)) || {}, form = f ? poolForm(f) : '', seen = {}, rows = [];
+  (f ? f.top : []).forEach(function (t) { if (t[0] === '(blank)' || t[0] === SWDIPool.FILLED) return; seen[String(t[0]).toLowerCase()] = 1; rows.push({ v: String(t[0]), m: poolMeaning(f, t[0]), n: t[1] }); });
+  Object.keys(list).forEach(function (k) { if (!seen[k.toLowerCase()] && !seen[String(list[k]).toLowerCase()]) rows.push({ v: k, m: list[k], n: 0, list: true }); });
+  n.extra.forEach(function (v) { if (!rows.some(function (r) { return r.v === v; })) rows.push({ v: v, m: f ? poolMeaning(f, v) : '', n: 0, added: true }); });
+  var kind = ruleKind(f);
+  var h = '<div class="small muted" style="margin:4px 0">' + (form ? 'In the stored captures this field <b>' + esc(POOL_FORM_TXT[form]) + '</b>. ' : '') +
+    (kind === 'list' ? 'Choices not seen yet come from the BRVD choice list. A ticked value also matches its code or label.' : 'Tick values seen in the captures, or type a value and click Add.') + '</div>';
+  if (rows.length) h += '<div style="display:flex;flex-wrap:wrap;gap:4px 14px;max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:7px;padding:8px;background:#fff">' + rows.map(function (r) {
+    return '<label class="small" style="white-space:nowrap"><input type="checkbox" data-nv="' + n.uid + '" data-v="' + esc(r.v) + '"' + (n.chosen[r.v] ? ' checked' : '') + '> <b>' + esc(r.v) + '</b>' + (r.m && r.m !== r.v ? ' = ' + esc(r.m) : '') +
+      (r.n ? ' <span class="muted">×' + r.n + '</span>' : r.list ? ' <span class="muted">(not seen yet)</span>' : r.added ? ' <span class="muted">(added)</span>' : '') + '</label>';
+  }).join('') + '</div>';
+  return h + '<div class="row" style="margin-top:6px"><input data-naddv="' + n.uid + '" placeholder="' + (kind === 'number' ? 'Add a number' : 'Add a value') + '" style="' + RULE_INPUT + ';width:180px"><button class="btn sm" data-nadd="' + n.uid + '">Add</button>' +
+    (rows.length ? '<button class="btn sm" data-nall="' + n.uid + '">Tick all</button><button class="btn sm" data-nnone="' + n.uid + '">Clear</button>' : '') + '</div>';
+}
+// Operator dropdown and the inputs it needs (range ends, a number), inline; value lists go below (ruleValuesHtml).
+function ruleOpHtml(n, f) {
+  var kind = ruleKind(f), ops = ruleOps(n.role, kind, n.op);
+  var h = '<select data-nop="' + n.uid + '" style="' + RULE_INPUT + '">' + ops.map(function (o) { return '<option value="' + o + '"' + (o === n.op ? ' selected' : '') + '>' + esc((kind === 'list' && RULE_LIST_OP_TXT[o]) || RULE_OP_TXT[o]) + '</option>'; }).join('') + '</select>';
+  var num = function (attr, v, ph) { return '<input type="number" step="any" data-' + attr + '="' + n.uid + '" value="' + esc(v) + '" placeholder="' + ph + '" style="' + RULE_INPUT + ';width:110px">'; };
+  if (SWDIPool.RANGE_OPS[n.op]) h += num('nmin', n.min, 'from') + '<span class="small">to</span>' + num('nmax', n.max, 'to') + '<span class="small muted" title="Both ends count. Leave one end empty for no limit.">(inclusive)</span>';
+  if (SWDIPool.BOUND_OPS[n.op]) h += num('nval', n.value, 'number');
+  if ((SWDIPool.RANGE_OPS[n.op] || SWDIPool.BOUND_OPS[n.op]) && f && f.min !== null && f.min !== undefined) h += '<span class="small muted">seen ' + esc(fmt(f.min)) + ' to ' + esc(fmt(f.max)) + '</span>';
+  if (n.role === 't' && (SWDIPool.VALUE_OPS[n.op] || SWDIPool.RANGE_OPS[n.op] || SWDIPool.BOUND_OPS[n.op])) h += '<label class="small"><input type="checkbox" data-nblank="' + n.uid + '"' + (n.blank ? ' checked' : '') + '> a blank answer is wrong too</label>';
+  return h;
+}
+function ruleFieldSelect(n, fields, filter, none) {
+  return '<select data-nkey="' + n.uid + '" style="' + RULE_INPUT + ';flex:1 1 320px;min-width:220px;max-width:100%"><option value="">' + none + '</option>' + fields.filter(function (f) { return f.key === n.key || !filter || filter(f); }).map(function (f) {
+    return '<option value="' + esc(f.key) + '"' + (f.key === n.key ? ' selected' : '') + '>' + (f.scope === 'member' ? '[member] ' : '[household] ') + esc(f.code + (f.label ? ' — ' + f.label : '')).slice(0, 120) + '</option>';
+  }).join('') + '</select>';
+}
+var RULE_GROUP_COLORS = ['var(--navy)', 'var(--teal)', '#b45309'];
+function ruleGroupHtml(g, depth, ctx) {
+  var join = g.match === 'any' ? 'OR' : 'AND';
+  var h = '<div style="border:1px solid var(--line);border-left:4px solid ' + RULE_GROUP_COLORS[(depth - 1) % 3] + ';border-radius:8px;padding:8px 10px;margin:6px 0;background:' + (depth % 2 ? '#fff' : '#fafbfd') + '">' +
+    '<div class="row" style="gap:8px;margin-bottom:4px"><span class="small">' + (depth === 1 ? 'Flag only when' : 'Group:') + '</span><span class="seg"><button class="' + (g.match === 'all' ? 'on' : '') + '" data-gm="' + g.uid + '" data-m="all" title="Every item below must hold">ALL hold (AND)</button><button class="' + (g.match === 'any' ? 'on' : '') + '" data-gm="' + g.uid + '" data-m="any" title="At least one item below must hold">ANY holds (OR)</button></span>' +
+    '<span style="flex:1"></span><button class="btn sm danger" data-ndel="' + g.uid + '">' + (depth === 1 ? 'Remove all conditions' : 'Remove group') + '</button></div>';
+  g.items.forEach(function (x, i) {
+    if (i) h += '<div class="small" style="margin:2px 0 2px 4px;font-weight:700;color:' + RULE_GROUP_COLORS[(depth - 1) % 3] + '">' + join + '</div>';
+    if (x.g) { h += ruleGroupHtml(x, depth + 1, ctx); return; }
+    var f = ruleField(x.key, ctx.byKey);
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' + ruleFieldSelect(x, ctx.fields, ctx.condFilter, '— choose a field —') + ruleOpHtml(x, f) + '<button class="btn sm" data-ndel="' + x.uid + '" title="Remove this condition">✕</button></div>';
+    if (SWDIPool.VALUE_OPS[x.op]) h += '<div style="margin:0 0 6px 12px">' + ruleValuesHtml(x, f) + '</div>';
+  });
+  return h + '<div class="row" style="margin-top:6px"><button class="btn sm" data-gadd="' + g.uid + '">+ Condition</button>' + (depth < SWDIPool.LIMITS.depth ? '<button class="btn sm" data-ggrp="' + g.uid + '" title="A group inside this one, with its own AND / OR">+ Group (' + (g.match === 'any' ? 'AND' : 'OR') + ' inside)</button>' : '') + '</div></div>';
+}
 function ruleEditorHtml(E, P, byKey) {
-  var fields = P.catalog.filter(function (f) { return f.key.charAt(0) !== '@'; }), b = byKey[E.b], a = E.a ? byKey[E.a] : null;
-  var opt = function (sel, filter, none) { return '<option value="">' + none + '</option>' + fields.filter(filter || function () { return true; }).map(function (f) { return '<option value="' + esc(f.key) + '"' + (f.key === sel ? ' selected' : '') + '>' + (f.scope === 'member' ? '[member] ' : '[household] ') + esc(f.code + (f.label ? ' — ' + f.label : '')).slice(0, 120) + '</option>'; }).join(''); };
+  var fields = P.catalog.filter(function (f) { return f.key.charAt(0) !== '@'; });
+  var first = E.targets.map(function (t) { return ruleField(t.key, byKey); }).filter(Boolean)[0], scope = first ? first.scope : '';
+  var flagged = {}; E.targets.forEach(function (t) { if (t.key) flagged[t.key] = 1; });
   var h = '<div class="card" style="margin:14px 0 0;background:#fafbfd"><h4>' + (E.id ? 'Edit ' + esc(E.id) : 'New rule') + '</h4>' +
-    '<label class="field">1. Flag this field (it goes to Return for Correction)<select id="rB">' + opt(E.b, null, '— choose the field to flag —') + '</select></label>';
-  if (b) h += '<div class="small muted" style="margin:2px 0 8px">' + esc(b.section) + (poolIndicators(b).length ? ' · ' + esc(poolIndicators(b).map(poolIndName).join('; ')) : '') + ' · shown in ' + b.captures + ' capture(s), blank ' + b.blank + ', zero ' + b.zero + '</div>';
-  h += '<div class="row" style="margin-top:8px"><span class="small">2. It is wrong when it</span>' + ['empty', 'zero', 'empty-or-zero'].map(function (c) { return '<label class="small"><input type="radio" name="rCheck" value="' + c + '"' + (E.check === c ? ' checked' : '') + '> ' + SWDIPool.CHECKS[c] + '</label>'; }).join(' ') + '</div>' +
-    '<label class="field" style="margin-top:10px">3. Only when this field has one of the ticked values (optional)<select id="rA">' + opt(E.a, function (f) { return f.key !== E.b && !(b && b.scope === 'household' && f.scope === 'member'); }, '— always (no condition) —') + '</select></label>';
-  if (a) {
-    var list = poolList(a) || {}, form = poolForm(a), seen = {}, rows = [];
-    a.top.forEach(function (t) { if (t[0] === '(blank)' || t[0] === SWDIPool.FILLED) return; seen[String(t[0]).toLowerCase()] = 1; rows.push({ v: String(t[0]), m: poolMeaning(a, t[0]), n: t[1] }); });
-    Object.keys(list).forEach(function (k) { if (!seen[k.toLowerCase()] && !seen[String(list[k]).toLowerCase()]) rows.push({ v: k, m: list[k], n: 0, list: true }); });
-    E.extra.forEach(function (v) { if (!rows.some(function (r) { return r.v === v; })) rows.push({ v: v, m: poolMeaning(a, v), n: 0, added: true }); });
-    h += '<div class="small" style="margin:6px 0">' + (form ? 'In the stored captures this field <b>' + esc(POOL_FORM_TXT[form]) + '</b>. ' : '') + (Object.keys(list).length ? 'Choices not seen yet come from the BRVD choice list. A ticked value also matches its code or label, so the rule works either way.' : 'This field has no choice list: tick the values seen, or add one.') + '</div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:4px 14px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:7px;padding:8px">' + rows.map(function (r) {
-        return '<label class="small" style="white-space:nowrap"><input type="checkbox" data-rv="' + esc(r.v) + '"' + (E.chosen[r.v] ? ' checked' : '') + '> <b>' + esc(r.v) + '</b>' + (r.m && r.m !== r.v ? ' = ' + esc(r.m) : '') +
-          (r.n ? ' <span class="muted">×' + r.n + '</span>' : r.list ? ' <span class="muted">(choice list, not seen yet)</span>' : r.added ? ' <span class="muted">(added)</span>' : '') + '</label>';
-      }).join('') + '</div><div class="row" style="margin-top:6px"><input id="rAdd" placeholder="Add a value" style="border:1px solid var(--line);border-radius:7px;padding:5px 8px;width:180px"><button class="btn sm" id="rAddBtn">Add</button>' +
-      '<button class="btn sm" id="rAll">Tick all</button><button class="btn sm" id="rNone">Clear</button></div>';
-  }
-  if (b && b.scope === 'member') h += '<div class="row" style="margin-top:10px"><span class="small">4. Members aged</span><input id="rMin" type="number" min="0" max="125" value="' + esc(E.minAge) + '" placeholder="from" style="width:80px;border:1px solid var(--line);border-radius:6px;padding:4px"><span class="small">to</span><input id="rMax" type="number" min="0" max="125" value="' + esc(E.maxAge) + '" placeholder="to" style="width:80px;border:1px solid var(--line);border-radius:6px;padding:4px"><span class="small muted">(optional; a member without a known age is never flagged)</span></div>';
-  var r = ruleFromEdit(E, byKey), errs = SWDIPool.validateRule(r);
-  h += '<div class="row" style="margin-top:10px;align-items:flex-end"><label class="field">Severity<select id="rSev">' + SWDIPool.SEVERITIES.map(function (s) { return '<option' + (s === E.severity ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label>' +
-    '<label class="field" style="flex:1;min-width:280px">Message for the reviewer (also the Return for Correction comment)<textarea id="rMsg" rows="2">' + esc(E.message) + '</textarea></label><button class="btn sm" id="rSuggest">Suggest</button></div>' +
-    (r.field && r.check ? '<p class="small" style="margin:8px 0 0"><b>Rule:</b> ' + esc(SWDIPool.describeRule(r)) + '</p>' : '') +
-    '<div class="row" style="margin-top:10px"><button class="btn" id="rTest">Test on stored captures</button><button class="btn pri" id="rSave">Save rule</button><button class="btn sm" id="rCancel">Cancel</button><span class="small" id="rMsgOut"></span></div>' +
+    '<div class="small" style="margin-bottom:4px">1. Flag these fields (each goes to Return for Correction on its own when its answer is wrong)</div>';
+  E.targets.forEach(function (t, i) {
+    var f = ruleField(t.key, byKey), kind = ruleKind(f);
+    h += '<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:0 0 8px;background:#fff"><div style="display:flex;gap:6px;align-items:center">' +
+      ruleFieldSelect(t, fields, scope && E.targets.length > 1 ? function (x) { return x.scope === scope; } : null, '— choose the field to flag —') +
+      (E.targets.length > 1 ? '<button class="btn sm" data-ndel="' + t.uid + '" title="Remove this field">✕</button>' : '') + '</div>';
+    if (f && t.key) h += '<div class="small muted" style="margin:3px 0 6px">' + esc(f.section || '') + (poolIndicators(f).length ? ' · ' + esc(poolIndicators(f).map(poolIndName).join('; ')) : '') + ' · ' + RULE_KIND_TXT[kind] + ' · shown in ' + f.captures + ' capture(s), blank ' + f.blank + ', zero ' + f.zero + (f.min !== null && f.min !== undefined && kind === 'number' ? ', ' + esc(fmt(f.min)) + ' to ' + esc(fmt(f.max)) : '') + '</div>';
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:4px"><span class="small">' + (E.targets.length > 1 ? (i + 1) + '. ' : '') + 'It is wrong when it</span>' + ruleOpHtml(t, f) + '</div>';
+    if (SWDIPool.VALUE_OPS[t.op]) h += '<div style="margin-top:4px">' + ruleValuesHtml(t, f) + '</div>';
+    h += '</div>';
+  });
+  if (E.targets.length < SWDIPool.LIMITS.targets) h += '<button class="btn sm" id="rTAdd">+ Add another field to flag</button>';
+  h += '<div class="small" style="margin:14px 0 4px">2. Conditions (optional): which households or members the rule applies to</div>';
+  var ctx = { fields: fields, byKey: byKey, condFilter: function (f) { return !flagged[f.key] && !(scope === 'household' && f.scope === 'member'); } };
+  if (E.when) h += ruleGroupHtml(E.when, 1, ctx);
+  else h += '<div class="row"><span class="small muted">Always (no condition).</span><button class="btn sm" id="rWhenAdd">+ Add a condition</button></div>';
+  if (scope === 'member') h += '<div class="row" style="margin-top:12px"><span class="small">3. Members aged</span><input id="rMin" type="number" min="0" max="125" value="' + esc(E.minAge) + '" placeholder="from" style="width:80px;' + RULE_INPUT + '"><span class="small">to</span><input id="rMax" type="number" min="0" max="125" value="' + esc(E.maxAge) + '" placeholder="to" style="width:80px;' + RULE_INPUT + '"><span class="small muted">(optional; a member without a known age is never flagged)</span></div>';
+  var r = ruleFromEdit(E, byKey), errs = SWDIPool.validateRule(Object.assign({}, r, { message: r.message || '-' }));
+  h += '<div class="row" style="margin-top:12px;align-items:flex-end"><label class="field">Severity<select id="rSev">' + SWDIPool.SEVERITIES.map(function (s) { return '<option' + (s === E.severity ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label>' +
+    '<label class="field" style="flex:1;min-width:280px">Message for the reviewer (also the Return for Correction comment)<textarea id="rMsg" rows="2">' + esc(E.message) + '</textarea></label><button class="btn sm" id="rSuggest">Suggest</button></div>';
+  if (!errs.length) {
+    var parts = SWDIPool.exportParts(r.when), n = r.targets.length * (parts ? parts.length : 1);
+    h += '<p class="small" style="margin:8px 0 0"><b>Rule:</b> ' + esc(ruleSummary(r, byKey)) + '</p>' +
+      (n > 1 ? '<p class="small muted" style="margin:4px 0 0">In the SWDI Assistant this becomes ' + n + ' rules (' + (r.targets.length > 1 ? 'one per field to flag' : '') + (r.targets.length > 1 && parts.length > 1 ? ', ' : '') + (parts.length > 1 ? parts.length + ' parts for the AND / OR groups' : '') + ').' + (parts.length > 1 ? ' A field that meets more than one part is listed once per part.' : '') + '</p>' : '');
+  } else h += '<p class="small muted" style="margin:8px 0 0">To finish the rule: ' + esc(errs.join(' ')) + '</p>';
+  h += '<div class="row" style="margin-top:10px"><button class="btn" id="rTest">Test on stored captures</button><button class="btn pri" id="rSave">Save rule</button><button class="btn sm" id="rCancel">Cancel</button><span class="small" id="rMsgOut"></span></div>' +
     '<div id="rTestOut" style="margin-top:10px">' + (S.ruleTest ? ruleTestHtml(S.ruleTest, r) : '') + '</div></div>';
   return h;
 }
 function ruleTestHtml(T, r) {
-  var unit = r.field && r.field.scope === 'member' ? 'member(s)' : 'household(s)';
-  var h = '<p class="small"><b>' + T.flagged.length + '</b> ' + unit + ' would be flagged. Checked ' + T.checked + ' ' + unit + ' where the panel showed ' + esc(r.field.code) + (r.when ? '; the condition was met in ' + T.conditionMet : '') + '; ' + T.captures + ' capture(s) stored.</p>';
-  if (T.flagged.length) h += '<table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (r.field.scope === 'member' ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + (r.when ? '<th>' + esc(r.when.code) + '</th>' : '') + '<th>' + esc(r.field.code) + '</th><th>Capture</th></tr>' +
-    T.flagged.slice(0, 50).map(function (x) { return '<tr><td>' + esc(x.hhid) + '</td><td>' + esc(x.env) + '</td><td class="small">' + esc(x.period) + '</td>' + (r.field.scope === 'member' ? '<td class="num">' + esc(x.member) + '</td><td class="num">' + esc(x.age) + '</td>' : '') + (r.when ? '<td>' + esc(x.a) + '</td>' : '') + '<td>' + (x.b === '' ? '<span class="muted">(blank)</span>' : esc(x.b)) + '</td><td class="small">' + esc(x.capture) + '</td></tr>'; }).join('') + '</table>' +
-    (T.flagged.length > 50 ? '<p class="small muted">First 50 shown.</p>' : '');
+  var member = r.targets[0] && r.targets[0].scope === 'member', unit = member ? 'member(s)' : 'household(s)', codes = r.targets.map(function (t) { return t.code; }).join(', ');
+  var h = '<p class="small"><b>' + T.flagged.length + '</b> finding(s) would be raised. Checked ' + T.checked + ' answer(s) of ' + esc(codes) + ' in the ' + unit + ' where the panel showed them' + (r.when ? '; the conditions held for ' + T.conditionMet : '') + '; ' + T.captures + ' capture(s) stored.</p>';
+  if (T.flagged.length) h += '<table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (member ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + '<th>Field</th><th>Answer</th>' + (r.when ? '<th>Condition fields</th>' : '') + '<th>Capture</th></tr>' +
+    T.flagged.slice(0, 100).map(function (x) {
+      return '<tr><td>' + esc(x.hhid) + '</td><td>' + esc(x.env) + '</td><td class="small">' + esc(x.period) + '</td>' + (member ? '<td class="num">' + esc(x.member) + '</td><td class="num">' + esc(x.age) + '</td>' : '') +
+        '<td><b>' + esc(x.field) + '</b></td><td>' + (x.b === '' ? '<span class="muted">(blank)</span>' : esc(x.b)) + '</td>' +
+        (r.when ? '<td class="small">' + (x.cond || []).map(function (c) { return esc(c.code) + ' = ' + (c.value === '' ? '<span class="muted">(blank)</span>' : esc(c.value)); }).join('<br>') + '</td>' : '') + '<td class="small">' + esc(x.capture) + '</td></tr>';
+    }).join('') + '</table>' +
+    (T.flagged.length > 100 ? '<p class="small muted">First 100 shown.</p>' : '');
   return h;
 }
 function bindRuleCard(P, byKey, redraw) {
@@ -1737,8 +1863,9 @@ function bindRuleCard(P, byKey, redraw) {
   var setRules = function (j) { var o = JSON.parse(j); P.rules = o.rules; return o; };
   $('#rNew').onclick = function () { S.ruleEdit = editRule(null); S.ruleTest = null; redraw(); };
   $('#rExport').onclick = function () {
-    var enabled = (P.rules || []).filter(function (r) { return r.enabled; }), on = enabled.map(SWDIPool.toAssistantRule);
-    S.ruleExport = { n: on.length, newType: on.some(function (r) { return r.type !== 'empty'; }), json: SWDIPool.toRuleFile(enabled) }; redraw();
+    var enabled = (P.rules || []).filter(function (r) { return r.enabled; }), on;
+    try { on = [].concat.apply([], enabled.map(SWDIPool.toAssistantRules)); } catch (e) { toast(e.message || String(e)); return; }
+    S.ruleExport = { n: enabled.length, count: on.length, newType: on.some(function (r) { return r.type !== 'empty'; }), json: SWDIPool.toRuleFile(enabled) }; redraw();
   };
   if ($('#rCopy')) $('#rCopy').onclick = function () { var t = $('#rJson'); t.select(); try { navigator.clipboard.writeText(t.value).then(function () { toast('Copied'); }, function () { document.execCommand('copy'); toast('Copied'); }); } catch (e) { document.execCommand('copy'); toast('Copied'); } };
   if ($('#rDown')) $('#rDown').onclick = function () { var url = URL.createObjectURL(new Blob([S.ruleExport.json], { type: 'application/json' })), x = document.createElement('a'); x.href = url; x.download = 'swdi-validation-rules-' + today() + '.json'; document.body.appendChild(x); x.click(); x.remove(); setTimeout(function () { URL.revokeObjectURL(url); }, 2000); };
@@ -1755,13 +1882,37 @@ function bindRuleCard(P, byKey, redraw) {
   }; });
   if (!E) return;
   var later = function () { S.ruleTest = null; redraw(); };
-  $('#rB').onchange = function () { E.b = this.value; var f = byKey[E.b]; if (f && f.scope !== 'member') { E.minAge = ''; E.maxAge = ''; } if (E.a === E.b || (f && f.scope === 'household' && byKey[E.a] && byKey[E.a].scope === 'member')) { E.a = ''; E.chosen = {}; E.extra = []; } later(); };
-  $('#rA').onchange = function () { E.a = this.value; E.chosen = {}; E.extra = []; later(); };
-  $$('input[name=rCheck]').forEach(function (x) { x.onchange = function () { E.check = this.value; later(); }; });
-  $$('[data-rv]').forEach(function (x) { x.onchange = function () { E.chosen[x.dataset.rv] = x.checked; S.ruleTest = null; redraw(); }; });
-  if ($('#rAddBtn')) $('#rAddBtn').onclick = function () { var v = $('#rAdd').value.trim(); if (!v) return; if (E.extra.indexOf(v) < 0) E.extra.push(v); E.chosen[v] = true; later(); };
-  if ($('#rAll')) $('#rAll').onclick = function () { $$('[data-rv]').forEach(function (x) { E.chosen[x.dataset.rv] = true; }); later(); };
-  if ($('#rNone')) $('#rNone').onclick = function () { E.chosen = {}; later(); };
+  var node = function (el, attr) { var h = ruleFind(E, el.getAttribute(attr)); return h && h.node; };
+  var each = function (attr, ev, fn) { $$('[' + attr + ']').forEach(function (el) { el[ev] = function () { var n = node(el, attr); if (n) fn(n, el); }; }); };
+  each('data-nkey', 'onchange', function (n, el) {
+    n.key = el.value; n.chosen = {}; n.extra = []; n.min = ''; n.max = ''; n.value = '';
+    var kind = ruleKind(ruleField(n.key, byKey));
+    if (RULE_OPS[n.role][kind].indexOf(n.op) < 0) n.op = ruleDefaultOp(n.role, kind);
+    if (n.role === 't') {
+      var f = ruleField(E.targets[0].key, byKey);
+      if (!f || f.scope !== 'member') { E.minAge = ''; E.maxAge = ''; }
+    }
+    later();
+  });
+  each('data-nop', 'onchange', function (n, el) { n.op = el.value; later(); });
+  each('data-nmin', 'onchange', function (n, el) { n.min = el.value; later(); });
+  each('data-nmax', 'onchange', function (n, el) { n.max = el.value; later(); });
+  each('data-nval', 'onchange', function (n, el) { n.value = el.value; later(); });
+  each('data-nblank', 'onchange', function (n, el) { n.blank = el.checked; later(); });
+  each('data-nv', 'onchange', function (n, el) { n.chosen[el.dataset.v] = el.checked; later(); });
+  each('data-nadd', 'onclick', function (n) {
+    var inp = $$('[data-naddv]').filter(function (x) { return x.getAttribute('data-naddv') === n.uid; })[0], v = inp ? inp.value.trim() : '';
+    if (!v) return; if (n.extra.indexOf(v) < 0) n.extra.push(v); n.chosen[v] = true; later();
+  });
+  $$('[data-naddv]').forEach(function (inp) { inp.onkeydown = function (e) { if (e.key === 'Enter') { var b = $$('[data-nadd]').filter(function (x) { return x.getAttribute('data-nadd') === inp.getAttribute('data-naddv'); })[0]; if (b) b.click(); } }; });
+  each('data-nall', 'onclick', function (n) { $$('[data-nv]').forEach(function (x) { if (x.getAttribute('data-nv') === n.uid) n.chosen[x.dataset.v] = true; }); later(); });
+  each('data-nnone', 'onclick', function (n) { n.chosen = {}; later(); });
+  each('data-ndel', 'onclick', function (n) { ruleRemove(E, n.uid); later(); });
+  each('data-gm', 'onclick', function (g, el) { g.match = el.dataset.m; later(); });
+  each('data-gadd', 'onclick', function (g) { g.items.push(ruleNode('c')); later(); });
+  each('data-ggrp', 'onclick', function (g) { g.items.push(ruleGroup(g.match === 'any' ? 'all' : 'any', [ruleNode('c'), ruleNode('c')])); later(); });
+  if ($('#rTAdd')) $('#rTAdd').onclick = function () { E.targets.push(ruleNode('t', '', 'empty-or-zero')); later(); };
+  if ($('#rWhenAdd')) $('#rWhenAdd').onclick = function () { E.when = ruleGroup('all'); later(); };
   if ($('#rMin')) { $('#rMin').onchange = function () { E.minAge = this.value === '' ? '' : Number(this.value); later(); }; $('#rMax').onchange = function () { E.maxAge = this.value === '' ? '' : Number(this.value); later(); }; }
   $('#rSev').onchange = function () { E.severity = this.value; };
   $('#rMsg').oninput = function () { E.message = this.value; };
