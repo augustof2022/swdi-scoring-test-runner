@@ -202,3 +202,55 @@ test('validateRule checks every field, condition and group, and the Assistant li
   const big = { match: 'all', items: Array.from({ length: 6 }, (_, i) => ({ match: 'any', items: [{ scope: 'household', code: 'a' + i, op: 'zero' }, { scope: 'household', code: 'b' + i, op: 'zero' }] })) };
   assert.match(v({ when: big }), /too many for the SWDI Assistant/);
 });
+
+// ---------- condition fields returned for correction too ----------
+const mem = (hhid, rows) => cap({ hhid, members: rows.map((_, i) => ({ memberIndex: i + 1, name: 'M' + i, age: 30, status: 'active' })),
+  answers: [].concat.apply([], rows.map((vals, i) => Object.entries(vals).map(([code, value]) => ({ scope: 'member', memberIndex: i + 1, code, value, label: code, section: 'H3' })))) });
+const gate = (over = {}) => Object.assign({ id: 'VR-030', severity: 'review', message: 'Complete the follow-ups, or change orgact1.',
+  targets: [{ scope: 'member', code: 'orgofficer1', op: 'empty' }, { scope: 'member', code: 'orgsupport1', op: 'empty' }],
+  when: { match: 'all', items: [{ scope: 'member', code: 'orgact1', op: 'in', values: ['Yes'], match: ['Yes', '1'], flag: true }] } }, over);
+
+test('a condition ticked "return for correction too" is flagged with the fields, in the same review', () => {
+  assert.deepEqual(P.validateRule(gate()), []);
+  assert.match(P.describeRule(gate()), /Also return orgact1 for correction with them\.$/);
+  assert.equal(P.storedRule(gate()).when.items[0].flag, true);
+  const db = stored([mem('A', [
+    { orgact1: 'Yes', orgofficer1: '', orgsupport1: 'No' },   // a follow-up blank → it and orgact1
+    { orgact1: 'Yes', orgofficer1: 'No', orgsupport1: 'No' }, // complete → nothing
+    { orgact1: 'No', orgofficer1: '', orgsupport1: '' },      // condition does not hold → nothing
+    { orgact1: '1', orgofficer1: '', orgsupport1: '' }])]);   // both blank → both, and orgact1 once
+  const t = P.testRule(gate(), db.values, db.members, db.captures);
+  assert.deepEqual(t.flagged.map(x => x.member + ':' + x.field + (x.also ? '+' : '')), ['1:orgofficer1', '1:orgact1+', '4:orgofficer1', '4:orgsupport1', '4:orgact1+']);
+  assert.deepEqual(t.flagged[4].with, ['orgofficer1', 'orgsupport1']);
+  assert.equal(t.returnedToo, 2);
+  // Unticked: the condition only chooses the members.
+  const plain = gate({ when: { match: 'all', items: [Object.assign({}, gate().when.items[0], { flag: false })] } });
+  assert.equal(P.testRule(plain, db.values, db.members, db.captures).flagged.filter(x => x.also).length, 0);
+  assert.equal(P.toAssistantRules(plain).length, 2);
+  assert.doesNotMatch(P.describeRule(plain), /Also return/);
+});
+
+test('a returned-too condition is exported as Assistant rules of its own that fire with the flagged fields', () => {
+  const out = P.toAssistantRules(gate({ minAge: 15 }));
+  assert.deepEqual(out.map(o => o.id), ['VR-030-orgofficer1', 'VR-030-orgsupport1', 'VR-030-also-orgact1']);
+  // Alone in its part: one OR rule, its own test turned into the expectation.
+  assert.deepEqual(out[2], { id: 'VR-030-also-orgact1', name: 'orgact1 returned with orgofficer1, orgsupport1', fieldCode: 'orgact1', scope: 'member',
+    severity: 'review', message: 'Complete the follow-ups, or change orgact1.', type: 'conditional', expect: { op: 'not-in', values: ['Yes', '1'] },
+    when: { match: 'any', conditions: [{ fieldCode: 'orgofficer1', scope: 'member', op: 'blank' }, { fieldCode: 'orgsupport1', scope: 'member', op: 'blank' }] },
+    minAge: 15, source: 'SWDI Scoring Test Runner field pool' });
+  // With other conditions: one AND rule per way a flagged field is wrong; the filter (sex) is not returned.
+  const sex = { scope: 'member', code: 'sex', op: 'in', values: ['F'], match: ['F'] };
+  const two = P.toAssistantRules(gate({ targets: [{ scope: 'member', code: 'orgofficer1', op: 'not-in', values: ['Yes', 'No'], match: ['Yes', 'No'], blank: true }],
+    when: { match: 'all', items: [gate().when.items[0], sex] } }));
+  assert.deepEqual(two.map(o => o.id), ['VR-030', 'VR-030-also-orgact1-1', 'VR-030-also-orgact1-2']);
+  assert.deepEqual(two[1].when, { match: 'all', conditions: [{ fieldCode: 'sex', scope: 'member', op: 'in', values: ['F'] }, { fieldCode: 'orgofficer1', scope: 'member', op: 'not-in', values: ['Yes', 'No'] }] });
+  assert.deepEqual(two[2].when.conditions[1], { fieldCode: 'orgofficer1', scope: 'member', op: 'blank' });
+  // Only in the OR branch that tests it.
+  const or = P.alsoParts(gate({ targets: [{ scope: 'member', code: 'orgofficer1', op: 'empty-or-zero' }], when: { match: 'any', items: [gate().when.items[0], sex] } }));
+  assert.deepEqual(or.map(f => f.code + ':' + f.parts.length + ':' + f.parts[0].match), ['orgact1:1:any']);
+});
+
+test('only a condition field of the flagged fields\' scope can be returned too', () => {
+  const v = P.validateRule(gate({ when: { match: 'all', items: [{ scope: 'household', code: 'hh_org', op: 'blank', flag: true }] } })).join(' ');
+  assert.match(v, /hh_org is a household field: only member condition fields can be returned/);
+});

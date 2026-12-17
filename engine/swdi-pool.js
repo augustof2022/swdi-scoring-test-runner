@@ -107,7 +107,10 @@
   // Rule: {id, enabled, severity, message, minAge, maxAge,
   //   targets: [{scope, code, op, values?, match?, min?, max?, value?, blank?}],  the fields to flag, each checked on its own;
   //   when: null | group}   group = {match: 'all' (AND) | 'any' (OR), items: [condition | group]}, nested up to LIMITS.depth;
-  //   condition = {scope, code, op, values?, match?, min?, max?, value?}.
+  //   condition = {scope, code, op, values?, match?, min?, max?, value?, flag?}.
+  // flag (a condition on a field of the flagged fields' scope): "return it for correction too". When the rule flags a field, this
+  // condition field is opened for correction as well, in the same review, so the encoder can fix whichever answer is wrong
+  // (e.g. orgact1 = Yes pressed by mistake when the follow-ups are blank). Unticked conditions only choose who the rule applies to.
   // values are the values as picked; match is every token they accept (codes and labels). blank (targets with a value, range or
   // comparison test): a blank answer is wrong too. Rules saved before targets and groups ({field, check, when: {scope, code, values,
   // match}}) are read through normalizeRule.
@@ -247,6 +250,7 @@
     if (RANGE_OPS[n.op]) { if (has(n.min)) o.min = Number(n.min); if (has(n.max)) o.max = Number(n.max); }
     if (BOUND_OPS[n.op]) o.value = Number(n.value);
     if (target && n.blank && (VALUE_OPS[n.op] || RANGE_OPS[n.op] || BOUND_OPS[n.op])) o.blank = true;
+    if (!target && n.flag) o.flag = true;
     return o;
   }
   function cleanGroup(g) { return { match: g.match === 'any' ? 'any' : 'all', items: (g.items || []).map(function (x) { return x && x.items ? cleanGroup(x) : cleanNode(x || {}); }) }; }
@@ -303,6 +307,57 @@
     return out;
   }
 
+  // ----- condition fields returned for correction too ("flag" ticked) -----
+  // The Assistant returns only the fieldCode of each rule, so a ticked condition field gets Assistant rules of its own that fire
+  // in the same review as the flagged fields: when the conditions of a part that tests it hold and a flagged field is wrong.
+  // Its expectation is the opposite of its own test, which holds there, so it is always found then (the encoder may keep it).
+  var NEGATE = { 'in': 'not-in', 'not-in': 'in', 'between': 'not-between', 'not-between': 'between', 'blank': 'not-blank', 'not-blank': 'blank', 'zero': 'nonzero', 'nonzero': 'zero' };
+  function negateSpec(c) {
+    var w = condSpec(c), s = { op: NEGATE[w.op] };
+    if (w.values) s.values = w.values;
+    if (w.min !== undefined) s.min = w.min;
+    if (w.max !== undefined) s.max = w.max;
+    return s;
+  }
+  /** "Field t is wrong" as conditions on t, any of which is enough. */
+  function wrongConds(t) {
+    var at = function (op) { return { scope: t.scope, code: t.code, op: op }; };
+    if (t.op === 'empty') return [at('blank')];
+    if (t.op === 'answered') return [at('not-blank')];
+    if (t.op === 'zero' || t.op === 'nonzero') return [at(t.op)];
+    if (t.op === 'empty-or-zero') return [at('blank'), at('zero')];
+    var c = cleanNode(t, false);
+    return t.blank ? [c, at('blank')] : [c];
+  }
+  function sameField(a, b) { return a.scope === b.scope && a.code === b.code; }
+  /** The condition fields returned too: [{scope, code, parts: [{match, conditions, expect}]}]; null when too many to export. */
+  function alsoParts(r0) {
+    var r = normalizeRule(r0), T = r.targets || [], scope = T[0] && T[0].scope, out = [];
+    if (!r.when || !T.length) return out;
+    var list = terms(r.when, 200); if (!list) return null;
+    var alts = [].concat.apply([], T.map(wrongConds)), bad = false;
+    list.forEach(function (t) {
+      var keys = {}, term = t.filter(function (c) { var k = condKey(c); if (keys[k]) return false; keys[k] = 1; return true; });
+      var done = {};
+      term.forEach(function (g) {
+        if (!g.flag || g.scope !== scope || done[g.code]) return;
+        done[g.code] = 1;   // once per term, by its first ticked test
+        var f = out.filter(function (x) { return sameField(x, g); })[0];
+        if (!f) { f = { scope: g.scope, code: g.code, parts: [], seen: {} }; out.push(f); }
+        var others = term.filter(function (c) { return c !== g; }), expect = negateSpec(g), add = function (match, conds) {
+          var id = match + '|' + JSON.stringify(expect) + '|' + conds.map(condKey).sort().join('|'); if (f.seen[id]) return; f.seen[id] = 1;
+          if (conds.length > LIMITS.conditions) bad = true;
+          f.parts.push({ match: conds.length > 1 ? match : 'all', conditions: conds, expect: expect });
+        };
+        // Only the tested field itself: one OR rule over "a flagged field is wrong" (its own test is the expectation).
+        if (!others.length) for (var i = 0; i < alts.length; i += LIMITS.conditions) add('any', alts.slice(i, i + LIMITS.conditions));
+        else alts.forEach(function (a) { add('all', others.concat([a])); });
+      });
+    });
+    out.forEach(function (f) { if (f.parts.length > LIMITS.parts) bad = true; delete f.seen; });
+    return bad ? null : out;
+  }
+
   // ----- validation -----
   function argErrors(n, e) {
     var name = n.code;
@@ -347,12 +402,14 @@
           if (!c || !CODE_RE.test(c.code || '') || ['household', 'member'].indexOf(c.scope) < 0) { e.push('Choose the field of every condition.'); return; }
           if (c.scope === 'member' && scope === 'household') e.push('A household field cannot depend on a member field (which member?).');
           if (flagged[c.scope + ':' + c.code]) e.push('A condition field must differ from the fields to flag (' + c.code + ').');
+          if (c.flag && scope && c.scope !== scope) e.push(c.code + ' is a ' + c.scope + ' field: only ' + scope + ' condition fields can be returned for correction with ' + scope + ' fields.');
           if (!COND_OPS[c.op]) e.push('Choose how ' + c.code + ' is tested.');
           else argErrors(c, e);
         });
       };
       walk(r.when, 1);
       if (!e.length && !exportParts(r.when)) e.push('These conditions are too many for the SWDI Assistant once the groups are expanded (at most ' + LIMITS.parts + ' parts of ' + LIMITS.conditions + ' conditions). Simplify the groups or split the rule.');
+      else if (!e.length && !alsoParts(r)) e.push('Returning the ticked condition fields too needs more rules than the SWDI Assistant takes. Untick some, flag fewer fields, or simplify the groups.');
     }
     ['minAge', 'maxAge'].forEach(function (k) {
       if (!has(r[k])) return;
@@ -395,12 +452,20 @@
   /** One sentence describing the rule. */
   function describeRule(r0, opts) {
     var r = normalizeRule(r0), T = r.targets || [], scope = T[0] ? T[0].scope : '', who = scope === 'member' ? 'member' + (ageText(r) ? ' ' + ageText(r) : '') : 'household';
-    var cond = r.when ? describeGroup(r.when, scope, opts) : '';
+    var cond = r.when ? describeGroup(r.when, scope, opts) : '', also = returnedToo(r).map(function (c) { return nameOf(c, opts); });
+    var tail = also.length ? ' Also return ' + also.join(', ') + ' for correction with ' + (T.length > 1 ? 'them' : 'it') + '.' : '';
     if (T.length === 1) {
       return 'Flag ' + nameOf(T[0], opts) + ' (' + who + ') when it ' + describeNode(T[0], true, opts) +
-        (cond ? ' and ' + (r.when.match === 'any' && r.when.items.length > 1 ? '(' + cond + ')' : cond) : '') + '.';
+        (cond ? ' and ' + (r.when.match === 'any' && r.when.items.length > 1 ? '(' + cond + ')' : cond) : '') + '.' + tail;
     }
-    return 'Flag (' + who + ') ' + T.map(function (t) { return nameOf(t, opts) + ' when it ' + describeNode(t, true, opts); }).join('; ') + (cond ? '; only when ' + cond : '') + '.';
+    return 'Flag (' + who + ') ' + T.map(function (t) { return nameOf(t, opts) + ' when it ' + describeNode(t, true, opts); }).join('; ') + (cond ? '; only when ' + cond : '') + '.' + tail;
+  }
+  /** The condition fields ticked "return for correction too" (of the flagged fields' scope), each once. */
+  function returnedToo(r0) {
+    var r = normalizeRule(r0), scope = r.targets && r.targets[0] ? r.targets[0].scope : '', out = [];
+    var walk = function (g) { g.items.forEach(function (x) { if (x.items) walk(x); else if (x.flag && x.scope === scope && !out.some(function (o) { return sameField(o, x); })) out.push({ scope: x.scope, code: x.code }); }); };
+    if (r.when) walk(r.when);
+    return out;
   }
   function ageText(r) {
     var lo = has(r.minAge) ? Number(r.minAge) : null, hi = has(r.maxAge) ? Number(r.maxAge) : null;
@@ -415,11 +480,12 @@
     return g.match === 'any' ? res.some(Boolean) : res.every(Boolean);
   }
   function targetWrong(t, v) { if (v === FILLED) return t.op === 'answered'; return !met(expectSpec(t), v); }
+  function expectFails(s, v) { if (v === FILLED) return s.op === 'blank'; return !met(s, v); }
 
   /** Runs a rule over the stored captures: which households / members it would flag, field by field. */
   function testRule(r0, values, members, captures) {
     var errs = validateRule(r0); if (errs.length) throw new Error(errs.join(' '));
-    var r = normalizeRule(r0), T = r.targets, scope = T[0].scope, capInfo = {}, caps = {}, cf = condFields(r.when);
+    var r = normalizeRule(r0), T = r.targets, scope = T[0].scope, capInfo = {}, caps = {}, cf = condFields(r.when), AP = alsoParts(r) || [];
     (captures || []).forEach(function (c) { capInfo[c['Capture ID']] = c; });
     function cap(id) { return caps[id] || (caps[id] = { hh: {}, m: {}, age: {} }); }
     (values || []).forEach(function (v) {
@@ -440,7 +506,7 @@
           if (age === null || age === undefined || isNaN(age) || (lo !== null && age < lo) || (hi !== null && age > hi)) return;   // never assume an age
         }
         var get = function (x) { var src = x.scope === 'household' ? c.hh : u.rec; return own(src, x.code) ? src[x.code] : undefined; };
-        var ok = null;
+        var ok = null, hits = [];
         T.forEach(function (t) {
           if (!own(u.rec, t.code)) return;   // the panel did not show the field
           out.checked++;
@@ -449,11 +515,27 @@
           out.conditionMet++;
           var b = u.rec[t.code];
           if (!targetWrong(t, b)) return;
-          var seen = cf.map(function (x) { var v = get(x); return { code: x.code, scope: x.scope, value: v === undefined ? '(not shown)' : v }; });
-          out.flagged.push({ capture: id, hhid: info['Household ID'] || '', env: info.Environment || '', period: info.Period || '', member: u.no,
-            age: u.no && c.age[u.no] !== null && c.age[u.no] !== undefined ? c.age[u.no] : '', field: t.code, b: b, cond: seen,
-            a: seen.length === 1 ? seen[0].value : seen.map(function (x) { return x.code + ' = ' + (x.value === '' ? '(blank)' : x.value); }).join('; ') });
+          hits.push(t.code);
+          out.flagged.push(finding(t.code, b));
         });
+        // Condition fields returned too, as the Assistant rules written for them find them.
+        AP.forEach(function (f) {
+          var v = get(f), with_ = [];
+          if (v === undefined) return;
+          f.parts.forEach(function (p) {
+            var res = p.conditions.map(function (x) { return condTrue(x, get(x)); });
+            if (!(p.match === 'any' ? res.some(Boolean) : res.every(Boolean)) || !expectFails(p.expect, v)) return;
+            p.conditions.forEach(function (x, i) { if (T.some(function (t) { return sameField(t, x); }) && (p.match === 'all' || res[i]) && with_.indexOf(x.code) < 0) with_.push(x.code); });
+          });
+          if (!with_.length) return;
+          var o = finding(f.code, v); o.also = true; o.with = with_; out.flagged.push(o); out.returnedToo = (out.returnedToo || 0) + 1;
+        });
+        function finding(code, b) {
+          var seen = cf.map(function (x) { var v = get(x); return { code: x.code, scope: x.scope, value: v === undefined ? '(not shown)' : v }; });
+          return { capture: id, hhid: info['Household ID'] || '', env: info.Environment || '', period: info.Period || '', member: u.no,
+            age: u.no && c.age[u.no] !== null && c.age[u.no] !== undefined ? c.age[u.no] : '', field: code, b: b, cond: seen,
+            a: seen.length === 1 ? seen[0].value : seen.map(function (x) { return x.code + ' = ' + (x.value === '' ? '(blank)' : x.value); }).join('; ') };
+        }
       });
     });
     return out;
@@ -483,6 +565,23 @@
         out.push(o);
       });
     });
+    var A = alsoParts(r);
+    if (!A) throw new Error((r.id || 'The rule') + ': the condition fields to return too need more rules than the SWDI Assistant takes.');
+    var flaggedCodes = T.map(function (t) { return t.code; }).join(', ');
+    A.forEach(function (f) {
+      f.parts.forEach(function (p, k) {
+        var tail = f.parts.length > 1 ? ' (part ' + (k + 1) + ' of ' + f.parts.length + ')' : '', nm = f.code + ' returned with ' + flaggedCodes;
+        var o = { id: r.id + '-also-' + f.code + (f.parts.length > 1 ? '-' + (k + 1) : ''), name: (nm.length + tail.length > 120 ? nm.slice(0, 117 - tail.length) + '...' : nm) + tail,
+          fieldCode: f.code, scope: f.scope, severity: r.severity, message: str(r.message), type: 'conditional', expect: p.expect,
+          when: { match: p.match, conditions: p.conditions.map(function (c) { var s = condSpec(c), x = { fieldCode: c.code, scope: c.scope }; Object.keys(s).forEach(function (k2) { x[k2] = s[k2]; }); return x; }) } };
+        if (f.scope === 'member') {
+          if (has(r.minAge)) o.minAge = Number(r.minAge);
+          if (has(r.maxAge)) o.maxAge = Number(r.maxAge);
+        }
+        o.source = 'SWDI Scoring Test Runner field pool';
+        out.push(o);
+      });
+    });
     return out;
   }
   function toAssistantRule(r) { return toAssistantRules(r)[0]; }
@@ -504,6 +603,6 @@
     VALUE_OPS: VALUE_OPS, RANGE_OPS: RANGE_OPS, BOUND_OPS: BOUND_OPS, SEVERITIES: SEVERITIES, LIMITS: LIMITS,
     assessmentKey: assessmentKey, redactor: redactor, toRows: toRows, catalog: catalog, isZero: isZero, numOf: numOf,
     normalizeRule: normalizeRule, storedRule: storedRule, validateRule: validateRule, describeRule: describeRule, describeNode: describeNode, describeGroup: describeGroup,
-    exportParts: exportParts, testRule: testRule, toAssistantRules: toAssistantRules, toAssistantRule: toAssistantRule, toRuleFile: toRuleFile };
+    exportParts: exportParts, alsoParts: alsoParts, returnedToo: returnedToo, testRule: testRule, toAssistantRules: toAssistantRules, toAssistantRule: toAssistantRule, toRuleFile: toRuleFile };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.SWDIPool = api;
 })(typeof self !== 'undefined' ? self : typeof globalThis !== 'undefined' ? globalThis : this);

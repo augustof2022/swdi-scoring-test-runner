@@ -1691,7 +1691,7 @@ function ruleMatch(f, chosen) {
 // Editor state: targets (fields to flag) and when (a group tree), each node with a uid so the inputs find it again after a redraw.
 var RULE_UID = 0;
 function ruleUid() { return 'rn' + (++RULE_UID); }
-function ruleNode(role, key, op) { return { uid: ruleUid(), role: role, key: key || '', op: op || (role === 't' ? 'empty' : 'in'), chosen: {}, extra: [], min: '', max: '', value: '', blank: false }; }
+function ruleNode(role, key, op) { return { uid: ruleUid(), role: role, key: key || '', op: op || (role === 't' ? 'empty' : 'in'), chosen: {}, extra: [], min: '', max: '', value: '', blank: false, flag: false }; }
 function ruleGroup(match, items) { return { uid: ruleUid(), g: true, match: match || 'all', items: items || [ruleNode('c')] }; }
 function editRule(r) {
   if (!r) return { id: '', targets: [ruleNode('t', '', 'empty-or-zero')], when: null, minAge: '', maxAge: '', severity: 'review', message: '', enabled: true };
@@ -1699,7 +1699,7 @@ function editRule(r) {
   var node = function (n, role) {
     var x = ruleNode(role, n.scope + ':' + n.code, n.op), s = function (v) { return v === undefined || v === null ? '' : String(v); };
     (n.values || []).forEach(function (v) { x.chosen[v] = true; x.extra.push(v); });
-    x.min = s(n.min); x.max = s(n.max); x.value = s(n.value); x.blank = !!n.blank;
+    x.min = s(n.min); x.max = s(n.max); x.value = s(n.value); x.blank = !!n.blank; x.flag = role === 'c' && !!n.flag;
     return x;
   };
   var group = function (g) { return ruleGroup(g.match, g.items.map(function (i) { return i.items ? group(i) : node(i, 'c'); })); };
@@ -1726,12 +1726,19 @@ function ruleOut(n, byKey) {
   if (SWDIPool.RANGE_OPS[n.op]) { o.min = n.min; o.max = n.max; }
   if (SWDIPool.BOUND_OPS[n.op]) o.value = n.value;
   if (n.role === 't' && n.blank) o.blank = true;
+  if (n.role === 'c' && n.flag) o.flag = true;
   return o;
 }
 function ruleFromEdit(E, byKey) {
   var group = function (g) { return { match: g.match, items: g.items.map(function (x) { return x.g ? group(x) : ruleOut(x, byKey); }) }; };
   return { id: E.id || '', enabled: E.enabled !== false, targets: E.targets.map(function (t) { return ruleOut(t, byKey); }), when: E.when ? group(E.when) : null,
     minAge: E.minAge, maxAge: E.maxAge, severity: E.severity, message: E.message };
+}
+// A condition field chosen is ticked "return for correction too" when it looks like the gate question of the flagged fields:
+// a choice list in the same section and scope (orgact1 for orgofficer1). Filters such as sex or age stay unticked; either can be changed.
+function ruleGateGuess(E, f, byKey) {
+  if (!f || ruleKind(f) !== 'list') return false;
+  return E.targets.some(function (t) { var g = ruleField(t.key, byKey); return g && g.scope === f.scope && g.section && g.section === f.section; });
 }
 function ruleTextOpts(byKey) {
   return { label: function (n) { var f = byKey[n.scope + ':' + n.code]; return f && f.label && f.label !== n.code ? f.label + ' (' + n.code + ')' : n.code; },
@@ -1742,6 +1749,8 @@ function ruleSuggestMessage(r, byKey) {
   var o = ruleTextOpts(byKey), scope = r.targets[0].scope;
   var s = r.targets.filter(function (t) { return t.code; }).map(function (t) { return o.label(t) + ' ' + SWDIPool.describeNode(t, true, o); }).join('; ');
   if (r.when) s += ' while ' + SWDIPool.describeGroup(r.when, scope, o);
+  var also = SWDIPool.returnedToo(r);
+  if (also.length) return s + '. Please complete the missing answer, or correct ' + also.map(o.label).join(' / ') + ' if it was answered by mistake.';
   return s + '. Please verify and complete the answer.';
 }
 // Short description shown in the list: the meanings of codes, field codes as they are.
@@ -1750,7 +1759,7 @@ function ruleSummary(r, byKey) { return SWDIPool.describeRule(r, { meaning: rule
 function ruleCardHtml(P, byKey) {
   var rules = P.rules || [], E = S.ruleEdit, h = '<div class="card" id="ruleCard"><div class="row" style="justify-content:space-between"><h3 style="margin:0">Validation rules</h3><span>' +
     '<button class="btn sm pri" id="rNew">New rule</button> <button class="btn sm" id="rExport"' + (rules.some(function (r) { return r.enabled; }) ? '' : ' disabled') + '>Export rules file for SWDI Assistant</button></span></div>' +
-    '<p class="small muted">A rule flags one or more fields for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0, only when A is 1, 2 or 3</i>. Each field to flag has its own test (blank, 0, a range, a comparison or a list of values), and the conditions can be combined in AND / OR groups. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
+    '<p class="small muted">A rule flags one or more fields for <b>Return for Correction</b>, e.g. <i>flag B when it is blank or 0, only when A is 1, 2 or 3</i>. Each field to flag has its own test (blank, 0, a range, a comparison or a list of values), and the conditions can be combined in AND / OR groups. A condition field ticked <i>return for correction too</i> is opened for correction with the flagged fields, so a wrong gate answer (Yes instead of No) can be fixed in the same return. Test it on the stored captures before you keep it. Rules are saved in the sheet\'s <b>Validation Rules</b> tab for everyone.</p>';
   if (rules.length) h += '<table><tr><th>Rule</th><th>What it flags</th><th>Severity</th><th class="num">On</th><th></th></tr>' + rules.map(function (r) {
     return '<tr><td style="white-space:nowrap"><b>' + esc(r.id) + '</b><div class="small muted">' + esc(r.updatedBy || r.createdBy || '') + '</div></td><td>' + esc(ruleSummary(r, byKey)) + '<div class="small muted">' + esc(r.message) + '</div></td><td><span class="pill">' + esc(r.severity) + '</span></td>' +
       '<td class="num"><input type="checkbox" data-ron="' + esc(r.id) + '"' + (r.enabled ? ' checked' : '') + ' title="Include in the export"></td><td style="white-space:nowrap"><button class="btn sm" data-redit="' + esc(r.id) + '">Edit</button> <button class="btn sm danger" data-rdel="' + esc(r.id) + '">Delete</button></td></tr>';
@@ -1807,7 +1816,10 @@ function ruleGroupHtml(g, depth, ctx) {
     if (i) h += '<div class="small" style="margin:2px 0 2px 4px;font-weight:700;color:' + RULE_GROUP_COLORS[(depth - 1) % 3] + '">' + join + '</div>';
     if (x.g) { h += ruleGroupHtml(x, depth + 1, ctx); return; }
     var f = ruleField(x.key, ctx.byKey);
-    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' + ruleFieldSelect(x, ctx.fields, ctx.condFilter, '— choose a field —') + ruleOpHtml(x, f) + '<button class="btn sm" data-ndel="' + x.uid + '" title="Remove this condition">✕</button></div>';
+    var can = f && (!ctx.scope || f.scope === ctx.scope);
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' + ruleFieldSelect(x, ctx.fields, ctx.condFilter, '— choose a field —') + ruleOpHtml(x, f) +
+      (f ? '<label class="small" style="white-space:nowrap' + (x.flag && can ? ';font-weight:700;color:var(--navy)' : '') + '" title="' + (can ? 'When the rule flags a field, open this condition field for correction too, in the same review, so the encoder can fix whichever answer is wrong (e.g. Yes pressed instead of No). Leave it unticked for conditions that only choose who the rule applies to (e.g. sex, age).' : 'Only ' + ctx.scope + ' condition fields can be returned with ' + ctx.scope + ' fields.') + '"><input type="checkbox" data-nflag="' + x.uid + '"' + (x.flag && can ? ' checked' : '') + (can ? '' : ' disabled') + '> return for correction too</label>' : '') +
+      '<button class="btn sm" data-ndel="' + x.uid + '" title="Remove this condition">✕</button></div>';
     if (SWDIPool.VALUE_OPS[x.op]) h += '<div style="margin:0 0 6px 12px">' + ruleValuesHtml(x, f) + '</div>';
   });
   return h + '<div class="row" style="margin-top:6px"><button class="btn sm" data-gadd="' + g.uid + '">+ Condition</button>' + (depth < SWDIPool.LIMITS.depth ? '<button class="btn sm" data-ggrp="' + g.uid + '" title="A group inside this one, with its own AND / OR">+ Group (' + (g.match === 'any' ? 'AND' : 'OR') + ' inside)</button>' : '') + '</div></div>';
@@ -1829,8 +1841,9 @@ function ruleEditorHtml(E, P, byKey) {
     h += '</div>';
   });
   if (E.targets.length < SWDIPool.LIMITS.targets) h += '<button class="btn sm" id="rTAdd">+ Add another field to flag</button>';
-  h += '<div class="small" style="margin:14px 0 4px">2. Conditions (optional): which households or members the rule applies to</div>';
-  var ctx = { fields: fields, byKey: byKey, condFilter: function (f) { return !flagged[f.key] && !(scope === 'household' && f.scope === 'member'); } };
+  h += '<div class="small" style="margin:14px 0 4px">2. Conditions (optional): which households or members the rule applies to</div>' +
+    (E.when ? '<div class="small muted" style="margin:0 0 4px">Tick <b>return for correction too</b> on a condition whose own answer may be the mistake (e.g. orgact1 = Yes when the follow-ups are blank): it is opened for correction together with the flagged fields, in the same review, and the encoder changes whichever is wrong. Leave it unticked on conditions that only choose who the rule applies to (sex, age, relationship).</div>' : '');
+  var ctx = { scope: scope, fields: fields, byKey: byKey, condFilter: function (f) { return !flagged[f.key] && !(scope === 'household' && f.scope === 'member'); } };
   if (E.when) h += ruleGroupHtml(E.when, 1, ctx);
   else h += '<div class="row"><span class="small muted">Always (no condition).</span><button class="btn sm" id="rWhenAdd">+ Add a condition</button></div>';
   if (scope === 'member') h += '<div class="row" style="margin-top:12px"><span class="small">3. Members aged</span><input id="rMin" type="number" min="0" max="125" value="' + esc(E.minAge) + '" placeholder="from" style="width:80px;' + RULE_INPUT + '"><span class="small">to</span><input id="rMax" type="number" min="0" max="125" value="' + esc(E.maxAge) + '" placeholder="to" style="width:80px;' + RULE_INPUT + '"><span class="small muted">(optional; a member without a known age is never flagged)</span></div>';
@@ -1838,9 +1851,14 @@ function ruleEditorHtml(E, P, byKey) {
   h += '<div class="row" style="margin-top:12px;align-items:flex-end"><label class="field">Severity<select id="rSev">' + SWDIPool.SEVERITIES.map(function (s) { return '<option' + (s === E.severity ? ' selected' : '') + '>' + s + '</option>'; }).join('') + '</select></label>' +
     '<label class="field" style="flex:1;min-width:280px">Message for the reviewer (also the Return for Correction comment)<textarea id="rMsg" rows="2">' + esc(E.message) + '</textarea></label><button class="btn sm" id="rSuggest">Suggest</button></div>';
   if (!errs.length) {
-    var parts = SWDIPool.exportParts(r.when), n = r.targets.length * (parts ? parts.length : 1);
+    var parts = SWDIPool.exportParts(r.when), main = r.targets.length * (parts ? parts.length : 1), n = main, also = [];
+    try { n = SWDIPool.toAssistantRules(r).length; also = SWDIPool.returnedToo(r); } catch (e) { /* validateRule already explains */ }
+    var why = [];
+    if (r.targets.length > 1) why.push('one per field to flag');
+    if (parts.length > 1) why.push(parts.length + ' parts for the AND / OR groups');
+    if (n > main) why.push((n - main) + ' to return ' + also.map(function (c) { return c.code; }).join(', ') + ' too');
     h += '<p class="small" style="margin:8px 0 0"><b>Rule:</b> ' + esc(ruleSummary(r, byKey)) + '</p>' +
-      (n > 1 ? '<p class="small muted" style="margin:4px 0 0">In the SWDI Assistant this becomes ' + n + ' rules (' + (r.targets.length > 1 ? 'one per field to flag' : '') + (r.targets.length > 1 && parts.length > 1 ? ', ' : '') + (parts.length > 1 ? parts.length + ' parts for the AND / OR groups' : '') + ').' + (parts.length > 1 ? ' A field that meets more than one part is listed once per part.' : '') + '</p>' : '');
+      (n > 1 ? '<p class="small muted" style="margin:4px 0 0">In the SWDI Assistant this becomes ' + n + ' rules (' + why.join(', ') + '), all checked in the same review.' + (parts.length > 1 || n > main + 1 ? ' A field that meets more than one part is listed once per part.' : '') + '</p>' : '');
   } else h += '<p class="small muted" style="margin:8px 0 0">To finish the rule: ' + esc(errs.join(' ')) + '</p>';
   h += '<div class="row" style="margin-top:10px"><button class="btn" id="rTest">Test on stored captures</button><button class="btn pri" id="rSave">Save rule</button><button class="btn sm" id="rCancel">Cancel</button><span class="small" id="rMsgOut"></span></div>' +
     '<div id="rTestOut" style="margin-top:10px">' + (S.ruleTest ? ruleTestHtml(S.ruleTest, r) : '') + '</div></div>';
@@ -1848,11 +1866,11 @@ function ruleEditorHtml(E, P, byKey) {
 }
 function ruleTestHtml(T, r) {
   var member = r.targets[0] && r.targets[0].scope === 'member', unit = member ? 'member(s)' : 'household(s)', codes = r.targets.map(function (t) { return t.code; }).join(', ');
-  var h = '<p class="small"><b>' + T.flagged.length + '</b> finding(s) would be raised. Checked ' + T.checked + ' answer(s) of ' + esc(codes) + ' in the ' + unit + ' where the panel showed them' + (r.when ? '; the conditions held for ' + T.conditionMet : '') + '; ' + T.captures + ' capture(s) stored.</p>';
+  var h = '<p class="small"><b>' + T.flagged.length + '</b> finding(s) would be raised' + (T.returnedToo ? ' (' + T.returnedToo + ' of them condition fields returned too)' : '') + '. Checked ' + T.checked + ' answer(s) of ' + esc(codes) + ' in the ' + unit + ' where the panel showed them' + (r.when ? '; the conditions held for ' + T.conditionMet : '') + '; ' + T.captures + ' capture(s) stored.</p>';
   if (T.flagged.length) h += '<table><tr><th>Household ID</th><th>Test instance</th><th>Period</th>' + (member ? '<th class="num">Member #</th><th class="num">Age</th>' : '') + '<th>Field</th><th>Answer</th>' + (r.when ? '<th>Condition fields</th>' : '') + '<th>Capture</th></tr>' +
     T.flagged.slice(0, 100).map(function (x) {
       return '<tr><td>' + esc(x.hhid) + '</td><td>' + esc(x.env) + '</td><td class="small">' + esc(x.period) + '</td>' + (member ? '<td class="num">' + esc(x.member) + '</td><td class="num">' + esc(x.age) + '</td>' : '') +
-        '<td><b>' + esc(x.field) + '</b></td><td>' + (x.b === '' ? '<span class="muted">(blank)</span>' : esc(x.b)) + '</td>' +
+        '<td><b>' + esc(x.field) + '</b>' + (x.also ? '<div class="small muted">returned with ' + esc((x.with || []).join(', ')) + '</div>' : '') + '</td><td>' + (x.b === '' ? '<span class="muted">(blank)</span>' : esc(x.b)) + '</td>' +
         (r.when ? '<td class="small">' + (x.cond || []).map(function (c) { return esc(c.code) + ' = ' + (c.value === '' ? '<span class="muted">(blank)</span>' : esc(c.value)); }).join('<br>') + '</td>' : '') + '<td class="small">' + esc(x.capture) + '</td></tr>';
     }).join('') + '</table>' +
     (T.flagged.length > 100 ? '<p class="small muted">First 100 shown.</p>' : '');
@@ -1891,7 +1909,7 @@ function bindRuleCard(P, byKey, redraw) {
     if (n.role === 't') {
       var f = ruleField(E.targets[0].key, byKey);
       if (!f || f.scope !== 'member') { E.minAge = ''; E.maxAge = ''; }
-    }
+    } else n.flag = ruleGateGuess(E, ruleField(n.key, byKey), byKey);
     later();
   });
   each('data-nop', 'onchange', function (n, el) { n.op = el.value; later(); });
@@ -1899,6 +1917,7 @@ function bindRuleCard(P, byKey, redraw) {
   each('data-nmax', 'onchange', function (n, el) { n.max = el.value; later(); });
   each('data-nval', 'onchange', function (n, el) { n.value = el.value; later(); });
   each('data-nblank', 'onchange', function (n, el) { n.blank = el.checked; later(); });
+  each('data-nflag', 'onchange', function (n, el) { n.flag = el.checked; later(); });
   each('data-nv', 'onchange', function (n, el) { n.chosen[el.dataset.v] = el.checked; later(); });
   each('data-nadd', 'onclick', function (n) {
     var inp = $$('[data-naddv]').filter(function (x) { return x.getAttribute('data-naddv') === n.uid; })[0], v = inp ? inp.value.trim() : '';
