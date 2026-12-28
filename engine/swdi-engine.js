@@ -24,7 +24,7 @@
     { code: 'E', key: 'fininst', name: "Family's Access to Financial Institutions", dim: 'ES', w: 0.0139, scope: 'family', agg: 'COUNT', cov: '15+',
       criteria: { 1: 'Nobody has insurance, a financial account or savings', 2: 'One member has access/account (insurance or financial institution), no savings', 3: 'At least two members have access/account, OR at least one member has savings' } },
     { code: 'F', key: 'healthsvc', name: 'Availment of accessible health services (past 6 months)', dim: 'SA', w: 0.1018, scope: 'member', agg: 'AVG', cov: 'all members',
-      criteria: { 1: 'Did not want to avail, whether sick or not, or went to non-professional providers (albularyo, hilot)', 2: 'Wanted to avail but did not: poor health services, poor client services, or no accessible services', 3: 'Availed health services (treatment/prevention), or did not need to avail (not sick)' } },
+      criteria: { 1: 'Got sick but did not want to avail, or went to non-professional providers (albularyo, hilot)', 2: 'Wanted to avail but did not: poor health services, poor client services, or no accessible services', 3: 'Availed health services (treatment/prevention), or did not need or want to avail and did not get sick (Health Condition = No)' } },
     { code: 'G', key: 'healthcond', name: 'Health Condition (past 6 months)', dim: 'SA', w: 0.0509, scope: 'member', agg: 'MIN', cov: 'all members',
       criteria: { 1: 'Injured/sick needing hospital confinement, or bedridden / chronic illness needing maintenance', 2: 'Injured/sick needing medical attention but not confinement', 3: 'Not injured or sick needing medical attention or confinement' } },
     { code: 'H', key: 'nutrition', name: 'Nutritional status of children aged 0-18', dim: 'SA', w: 0.0509, scope: 'member', agg: 'AVG', cov: '0-18',
@@ -189,18 +189,21 @@
     return { level: lvl, br: br, extra: extra, why: why };
   }
 
-  // "Did not want to avail" (99) and a non-professional provider (4) are Level 1 whether or not the member was sick (SCMD, 25 Nov 2026).
-  function mHealthSvc(m) {
+  // Policy: "did not want to avail" (99) depends on Health Condition (sickind): sick → Level 1, not sick → Level 3 (28 Dec 2026).
+  // Every other reason is graded by the reason alone. The Stata command does not read sickind: 99 is always Level 1.
+  function mHealthSvc(m, rs) {
     var a = num(m.avail_med), y = num(m.ynotavail_med), s = num(m.sickind), lvl = null, br = 'F.unanswered';
-    var l1 = a === 2 && (y === 99 || y === 4);
-    if (l1) { lvl = 1; br = y === 4 ? 'F.L1.non_professional_provider' : 'F.L1.did_not_want'; }
+    var unwanted = a === 2 && y === 99, notSick = unwanted && s === 2;
+    if (a === 2 && y === 4) { lvl = 1; br = 'F.L1.non_professional_provider'; }
+    if (unwanted && (rs === 'stata' || s === 1)) { lvl = 1; br = 'F.L1.did_not_want'; }
+    if (notSick && rs !== 'stata') { lvl = 3; br = 'F.div.not_sick_but_did_not_avail'; }
     if (a === 2 && (y === 1 || y === 2 || y === 3)) { lvl = 2; br = ['', 'F.L2.poor_health_services', 'F.L2.poor_client_services', 'F.L2.no_accessible_services'][y]; }
     if (a === 1 || (a === 2 && y === 5)) { lvl = 3; br = a === 1 ? 'F.L3.availed' : 'F.L3.did_not_need'; }
     var why = 'availed: ' + yn(a) + (a === 2 ? ', reason: ' + lb(LBL.ynot, y) : '') + '; sick: ' + yn(s);
-    if (lvl === null) why += a === 2 && y === null ? ' — no reason recorded, cannot be scored' : ' — not scored under this rule';
-    else if (l1 && s === 2) why += ' — Level 1 whether sick or not';
+    if (lvl === null) why += a === 2 && y === null ? ' — no reason recorded, cannot be scored' : unwanted ? ' — Health Condition not answered, cannot be scored' : ' — not scored under this rule';
+    else if (notSick) why += rs === 'stata' ? ' — Stata does not check if the member was sick' : ' — did not get sick, so Level 3';
     var extra = [];
-    if (a === 2 && (y === 99 || y === 4) && s === 2) extra.push('F.div.not_sick_but_did_not_avail');
+    if (notSick && rs === 'stata') extra.push('F.div.not_sick_but_did_not_avail');
     return { level: lvl, br: br, extra: extra, why: why };
   }
 

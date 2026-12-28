@@ -139,13 +139,29 @@ Indicator W grades each eligible child against the requirements for that age. In
 
 Confirmed on 25 November 2026:
 
-* Availment of health services: "did not want to avail" (99) is Level 1, sick or not; so is a non-professional provider (4)
 * assets: count the number of assets, not the item types
 * functional literacy, ages 10-64: cannot understand simple messages → Level 2
 * DRRM: "not recovered" is Level 1, also with 1-2 items
 * nutrition: stunting, wasting, underweight and overweight for each child, then the average (OI-090)
 * employable skills: members aged 15 and above
 * digital literacy: internet = Yes with None in all five activity groups is Level 1; activities not recorded give no level
+
+## Availment of health services and Health Condition
+
+Changed on 28 December 2026. This replaces the 25 November entry that graded "did not want to avail" as Level 1, sick or not.
+
+| Did not avail, reason | Got sick in the past 6 months (`sickind`) | Policy level |
+|---|---|---|
+| did not want to avail (99) | Yes | 1 |
+| did not want to avail (99) | No | 3 |
+| did not want to avail (99) | not answered | no level |
+| non-professional provider (4) | not checked | 1 |
+| poor health services, poor client services, no accessible services (1-3) | not checked | 2 |
+| did not need to avail, did not get sick (5) | not checked | 3 |
+
+Reason 5 follows the reason alone, even when Health Condition says the member got sick (decided 28 December 2026). The two answers then contradict each other; that is for the assessment review to flag, not for the score.
+
+The BRVD Stata command does not read `sickind`, so it still gives Level 1 to reason 99 when the member was not sick.
 
 ## Open rules to confirm with SCMD
 

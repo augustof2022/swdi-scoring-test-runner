@@ -259,21 +259,26 @@ test('verdicts: employable skill case (policy 2.3333, Stata 1.0000, 4Ps Forward 
   assert.deepEqual([mix.switched[0].from, mix.switched[0].to], [3, 1]);
 });
 
-test('did not want to avail (99) and albularyo/hilot (4) are Level 1 whether the member was sick or not', () => {
-  for (const reason of [99, 4]) for (const sick of [1, 2]) {
-    const b = E.scoreBoth(hh([person(1, 24, { sickind: sick, avail_med: 2, ynotavail_med: reason })]), { thresholds: TH });
-    assert.equal(b.target.indicators.F.level, 1, reason + '/' + sick);
-    assert.equal(b.stata.indicators.F.level, 1);
-  }
-  // RUN-20261125-01: 1, 1, 1, 2, 1, 2 → 8 ÷ 6; the member who was not sick and did not want to avail counts.
+test('did not want to avail (99) is Level 1 when the member got sick and Level 3 when not; the Stata command does not check', () => {
+  const f = (sick, y) => E.scoreBoth(hh([person(1, 24, { sickind: sick, avail_med: 2, ynotavail_med: y })]), { thresholds: TH });
+  const levels = (sick, y) => { const b = f(sick, y); return [b.target.indicators.F.level, b.stata.indicators.F.level]; };
+  assert.deepEqual(levels(1, 99), [1, 1]);
+  assert.deepEqual(levels(2, 99), [3, 1]);
+  assert.ok(f(2, 99).target.branches.includes('F.div.not_sick_but_did_not_avail'));
+  // Health Condition not answered: the policy level cannot be decided.
+  assert.deepEqual(levels('', 99), [null, 1]);
+  // Every other reason is graded by the reason alone. Reason 5 with sick = Yes is a contradiction for the reviewer to flag; the score stays Level 3.
+  for (const sick of [1, 2]) for (const [y, level] of [[1, 2], [2, 2], [3, 2], [4, 1], [5, 3]]) assert.deepEqual(levels(sick, y), [level, level], sick + '/' + y);
+});
+
+test('health availment, RUN-20261125-01: the member who was not sick is Level 3, so the family is 10 ÷ 6 and the SWDI App 1.67 passes', () => {
   const ans = [[1, 4], [2, 99], [1, 4], [1, 1], [1, 4], [1, 3]];
   const run = E.scoreBoth(hh(ans.map(([sick, y], i) => person(i + 1, 24, { sickind: sick, avail_med: 2, ynotavail_med: y }))), { thresholds: TH });
-  close(run.target.indicators.F.level, 8 / 6);
-  assert.equal(run.target.indicators.F.members[1].level, 1);
-  assert.ok(!run.divergent.includes('F'));
-  // Reason 5 (did not need) stays Level 3; 1-3 stay Level 2.
-  assert.equal(E.score(hh([person(1, 24, { sickind: 2, avail_med: 2, ynotavail_med: 5 })])).indicators.F.level, 3);
-  for (const y of [1, 2, 3]) assert.equal(E.score(hh([person(1, 24, { sickind: 2, avail_med: 2, ynotavail_med: y })])).indicators.F.level, 2);
+  assert.deepEqual(run.target.indicators.F.members.map(m => m.level), [1, 3, 1, 2, 1, 2]);
+  close(run.target.indicators.F.level, 10 / 6);
+  close(run.stata.indicators.F.level, 8 / 6);
+  assert.ok(run.divergent.includes('F'));
+  assert.equal(E.judgeScore({ code: 'F', obs: 1.67, exp: 10 / 6, stata: 8 / 6, tol: 0.005, avg: true }).verdict, 'PASS');
 });
 
 test('DRRM: not recovered is Level 1 with 1-2 items; partially recovered with 1-2 items stays Level 2', () => {

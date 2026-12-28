@@ -25,9 +25,9 @@ const D = {
   'E.L1.no_access': 'Nobody has insurance/account/savings → L1', 'E.L2.one_member_access': 'One member with insurance or account, no savings → L2', 'E.L3.savings': 'At least one member with savings → L3',
   'E.L3.two_members_access': '2+ members with access → L3', 'E.div.two_members_different_access': 'Member A insurance + member B account → target L3 (combined count), Stata L2',
   'E.case.same_member_insurance_and_account': 'Same member has insurance AND account (still one member) → L2', 'E.case.savings_only': 'Savings only, no insurance/account → L3',
-  'F.L1.non_professional_provider': 'Did not avail; went to albularyo/hilot → L1', 'F.L1.did_not_want': 'Did not want to avail (sick or not) → L1', 'F.L2.poor_health_services': 'Poor health services → L2',
+  'F.L1.non_professional_provider': 'Did not avail; went to albularyo/hilot → L1', 'F.L1.did_not_want': 'Got sick but did not want to avail → L1', 'F.L2.poor_health_services': 'Poor health services → L2',
   'F.L2.poor_client_services': 'Poor client services → L2', 'F.L2.no_accessible_services': 'No accessible services → L2', 'F.L3.availed': 'Availed health services → L3',
-  'F.L3.did_not_need': 'Did not need to avail (not sick) → L3', 'F.div.not_sick_but_did_not_avail': 'Not sick, but did not want to avail or went to albularyo/hilot → L1 in both rules (SCMD, 25 Nov 2026)',
+  'F.L3.did_not_need': 'Did not need to avail (not sick) → L3', 'F.div.not_sick_but_did_not_avail': 'Not sick and did not want to avail → target L3, Stata L1 (does not check sickness)',
   'G.L1.confined_or_chronic': 'Confined / bedridden / chronic → L1', 'G.L2.sick_not_confined': 'Sick, not confined → L2', 'G.L3.not_sick': 'Not sick, not confined → L3',
   'G.div.chronic_but_not_sick': 'Not sick in 6 months but chronic/bedridden (confine = Yes) → target L1, Stata L3', 'G.f.mixed_member_levels': 'Family takes the LOWEST member level (MIN)',
   'H.L1.severely_under': 'Severely under (code 4) → L1', 'H.L1.severely_over': 'Severely over / obese (code 5) → L1', 'H.L1.severe': 'Severe (Stata)', 'H.L2.moderate': 'Moderate (Stata)',
@@ -92,7 +92,7 @@ function describe(b) {
   return b;
 }
 // Confirmed by SCMD on 25 Nov 2026: no longer an open question or a target/Stata conflict.
-const CONFIRMED = ['M.chk.internet_but_no_activity', 'F.div.not_sick_but_did_not_avail', 'L.chk.basic_literacy_understand_no', 'S.chk.quantity_vs_item_types', 'Y.chk.not_recovered_with_one_to_two_items'];
+const CONFIRMED = ['M.chk.internet_but_no_activity', 'L.chk.basic_literacy_understand_no', 'S.chk.quantity_vs_item_types', 'Y.chk.not_recovered_with_one_to_two_items'];
 function kindOf(b) {
   if (CONFIRMED.indexOf(b) >= 0) return 'Special case';
   if (/\.div\./.test(b)) return 'Rule conflict (target vs Stata)';
