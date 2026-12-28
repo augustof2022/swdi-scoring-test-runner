@@ -159,6 +159,8 @@ Changed on 28 December 2026. This replaces the 25 November entry that graded "di
 | poor health services, poor client services, no accessible services (1-3) | not checked | 2 |
 | did not need to avail, did not get sick (5) | not checked | 3 |
 
+Reason 5 follows the reason alone, even when Health Condition says the member got sick (decided 28 December 2026). The two answers then contradict each other; that is for the assessment review to flag, not for the score.
+
 The BRVD Stata command does not read `sickind`, so it still gives Level 1 to reason 99 when the member was not sick.
 
 ## Open rules to confirm with SCMD

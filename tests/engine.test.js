@@ -267,7 +267,7 @@ test('did not want to avail (99) is Level 1 when the member got sick and Level 3
   assert.ok(f(2, 99).target.branches.includes('F.div.not_sick_but_did_not_avail'));
   // Health Condition not answered: the policy level cannot be decided.
   assert.deepEqual(levels('', 99), [null, 1]);
-  // Every other reason is graded by the reason alone.
+  // Every other reason is graded by the reason alone. Reason 5 with sick = Yes is a contradiction for the reviewer to flag; the score stays Level 3.
   for (const sick of [1, 2]) for (const [y, level] of [[1, 2], [2, 2], [3, 2], [4, 1], [5, 3]]) assert.deepEqual(levels(sick, y), [level, level], sick + '/' + y);
 });
 
