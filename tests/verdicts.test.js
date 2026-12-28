@@ -9,7 +9,7 @@ const ctx = vm.createContext({ SWDI, IND: SWDI.INDICATORS, num: SWDI.num, S: { d
 vm.runInContext(part('function finalVerdict(r)', 'function coverage()') + part('function tolFor(code)', '/** ES/SA follow') + part('function totalsOf(r)', 'var PLATFORMS') +
   'var lvlTxt = String, totTxt = function (c, x) { return x; };' + part('function compareValues(p, code, both)', '/** One-paragraph reason'), ctx);
 const TH = { food: 1741, poverty: 2493 };
-const members = [[1, 24, { sickind: 2, avail_med: 2, ynotavail_med: 99 }], [2, 40, { sickind: 1, avail_med: 2, ynotavail_med: 1 }], [3, 41, {}]]
+const members = [[1, 24, { sickind: 1, avail_med: 2, ynotavail_med: 99 }], [2, 40, { sickind: 1, avail_med: 2, ynotavail_med: 1 }], [3, 41, {}]]
   .map(([no, age, ov]) => Object.assign({ no, age, status: 1 }, PL.memberDefaults({ age }), ov));
 const both = SWDI.scoreBoth({ hh: PL.hhDefaults(), members }, { thresholds: TH });   // F = (1 + 2 + 3) ÷ 3 = 2
 const judge = (code, value, all = {}, mode = 'level') => { ctx.S.run = { obs: { swdi: Object.assign({}, all, { [code]: value }), fpf: {}, mode: { swdi: mode, fpf: 'level' } } }; return ctx.judgeDetail('swdi', code, both); };

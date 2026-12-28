@@ -231,7 +231,8 @@
     return cs;
   }
   // Try coordinated family outcomes as well as changes to each individual member.
-  function memberSearch(code, raw, choose, thresholds) {
+  function memberSearch(code, current, choose, thresholds) {
+    const raw = current();
     const groups = raw.members.filter(isActive).map(m => {
       const options = memberOptions(code, m), byLevel = {};
       options.forEach(p => {
@@ -252,8 +253,15 @@
         if (patches.every(Boolean)) bundles.push(patches);
       }
     }
-    choose(bundles);
-    groups.forEach(g => choose(g.options.map(p => [[g.no, p]])));
+    // Sickness also decides the Availment level of reason 99, so a Health Condition option may move indicator F.
+    // Offer each option a second time with an Availment answer which keeps that member's F level.
+    const withKept = options => code !== 'G' ? options : options.concat(options.map(patches => patches.map(([no, p]) => [no, keepAvailment(current().members.find(m => m.no === no), p)])));
+    choose(withKept(bundles));
+    groups.forEach(g => choose(withKept(g.options.map(p => [[g.no, p]]))));
+  }
+  function keepAvailment(m, p) {
+    if (Number(m.avail_med) !== 2 || Number(m.ynotavail_med) !== 99 || Number(m.sickind) === Number(p.sickind)) return p;
+    return Object.assign({}, p, Number(m.sickind) === 1 ? {ynotavail_med: 4} : {avail_med: 1, ynotavail_med: ''});
   }
 
   // Apply historical scoring inputs only to a compatible roster. Acceptance is based on the final signature.
@@ -354,7 +362,7 @@
     });
     const adults = P.members.filter(m => isActive(m) && m.age >= 15).map(m => m.no);
     for (const code of ['E','V']) choose(familyCands(adults).filter(c => c.ind === code).map(c => c.patches));
-    for (const code of ['W','A','B','D','F','G','H','L','M','N']) memberSearch(code, P, choose, thresholds);
+    for (const code of ['W','A','B','D','F','G','H','L','M','N']) memberSearch(code, () => P, choose, thresholds);
     // The overall level is compared from the income step on: before it, the total still lacks the heaviest indicator.
     scoreLowb = true;
     const income = incomeOptions(P, thresholds);
